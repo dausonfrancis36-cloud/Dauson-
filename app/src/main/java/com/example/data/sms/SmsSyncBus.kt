@@ -4,10 +4,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 object SmsSyncBus {
-    private val _events = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    private val _events = MutableSharedFlow<Long>(extraBufferCapacity = 16)
     val events = _events.asSharedFlow()
 
-    fun notifyChanged() {
-        _events.tryEmit(Unit)
+    fun notifyChanged(delayMs: Long = 0L) {
+        _events.tryEmit(delayMs)
     }
 }

@@ -20,7 +20,7 @@
     <string name="empty_search_title">No matching conversations</string>
     <string name="empty_search_subtitle">Try searching another name, phone number, or message keyword.</string>
     <string name="permissions_title">Connect Swift SMS to your messages</string>
-    <string name="permissions_subtitle">To read your SMS threads, display contact names, and send texts offline over your carrier network, Swift SMS needs SMS and Contacts permissions.</string>
+    <string name="permissions_subtitle">Grant SMS permissions to read, receive, and send texts over your carrier network. Contacts access can be enabled later when picking a recipient.</string>
     <string name="grant_permissions">Grant permissions</string>
     <string name="open_settings">Open app settings</string>
     <string name="new_conversation_title">New conversation</string>

@@ -1,9 +1,10 @@
 package com.example.ui.screens.chat
 
 import android.content.Intent
-import android.net.Uri
 import android.telephony.SmsMessage as AndroidSmsMessage
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,9 +35,12 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,17 +61,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.model.CellularReadiness
+import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import com.example.ui.components.AvatarBadge
+import com.example.ui.components.CellularWarningBanner
+import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.MessageBubble
+import com.example.ui.util.ClipboardHelper
 import com.example.ui.util.TimestampFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -78,6 +86,7 @@ fun ChatScreen(
     showBackButton: Boolean,
     onBackClick: () -> Unit,
     onInputChanged: (String) -> Unit,
+    onSimSelected: (Int) -> Unit,
     onSendClick: () -> Unit,
     onRetryMessage: (SmsMessage) -> Unit,
     onDeleteMessage: (SmsMessage) -> Unit,
@@ -85,11 +94,22 @@ fun ChatScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    if (showDeleteConfirm) {
+        DeleteConversationDialog(
+            conversationTitle = uiState.displayTitle,
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteConversation()
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
 
     LaunchedEffect(events) {
         events.collect { message ->
@@ -179,7 +199,7 @@ fun ChatScreen(
                             onClick = {
                                 val dialIntent = Intent(
                                     Intent.ACTION_DIAL,
-                                    Uri.parse("tel:${uiState.address}")
+                                    "tel:${uiState.address}".toUri()
                                 )
                                 runCatching { context.startActivity(dialIntent) }
                             },
@@ -214,7 +234,11 @@ fun ChatScreen(
                                     },
                                     onClick = {
                                         showMoreMenu = false
-                                        clipboard.setText(AnnotatedString(uiState.formattedAddress))
+                                        ClipboardHelper.copyText(
+                                            context = context,
+                                            label = "Phone number",
+                                            text = uiState.formattedAddress
+                                        )
                                         scope.launch {
                                             snackbarHostState.showSnackbar("Copied ${uiState.formattedAddress}")
                                         }
@@ -232,7 +256,7 @@ fun ChatScreen(
                                         },
                                         onClick = {
                                             showMoreMenu = false
-                                            onDeleteConversation()
+                                            showDeleteConfirm = true
                                         }
                                     )
                                 }
@@ -240,6 +264,12 @@ fun ChatScreen(
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    if (uiState.cellularStatus.readiness != CellularReadiness.READY) {
+                        CellularWarningBanner(
+                            cellularStatus = uiState.cellularStatus,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                 }
             }
         },
@@ -247,8 +277,14 @@ fun ChatScreen(
             ChatComposerBar(
                 inputText = uiState.inputText,
                 isSending = uiState.isSending,
-                canSend = uiState.hasSendPermission && uiState.inputText.isNotBlank(),
+                canSend = uiState.hasSendPermission &&
+                    uiState.inputText.isNotBlank() &&
+                    uiState.cellularStatus.canAttemptSend,
+                availableSims = uiState.availableSims,
+                selectedSimId = uiState.selectedSimId,
+                validationError = uiState.validationError,
                 onInputChanged = onInputChanged,
+                onSimSelected = onSimSelected,
                 onSendClick = onSendClick
             )
         }
@@ -309,16 +345,16 @@ fun ChatScreen(
                         val showDateHeader = prev == null ||
                             !TimestampFormatter.isSameCalendarDay(prev.timestamp, message.timestamp)
 
-                        val isFirstInGroup = showDateHeader ||
-                            prev == null ||
+                        val isFirstInGroup = prev == null ||
+                            showDateHeader ||
                             prev.type.isOutgoing != message.type.isOutgoing ||
                             (message.timestamp - prev.timestamp) > 5 * 60_000L
 
                         val nextStartsNewDay = next == null ||
                             !TimestampFormatter.isSameCalendarDay(message.timestamp, next.timestamp)
 
-                        val isLastInGroup = nextStartsNewDay ||
-                            next == null ||
+                        val isLastInGroup = next == null ||
+                            nextStartsNewDay ||
                             next.type.isOutgoing != message.type.isOutgoing ||
                             (next.timestamp - message.timestamp) > 5 * 60_000L
 
@@ -334,7 +370,11 @@ fun ChatScreen(
                             isLastInGroup = isLastInGroup,
                             canDelete = uiState.isDefaultSmsApp,
                             onCopy = {
-                                clipboard.setText(AnnotatedString(message.body))
+                                ClipboardHelper.copyText(
+                                    context = context,
+                                    label = "SMS message",
+                                    text = message.body
+                                )
                                 scope.launch {
                                     snackbarHostState.showSnackbar("Message copied")
                                 }
@@ -376,15 +416,23 @@ private fun ChatComposerBar(
     inputText: String,
     isSending: Boolean,
     canSend: Boolean,
+    availableSims: List<SimCardInfo>,
+    selectedSimId: Int?,
+    validationError: String?,
     onInputChanged: (String) -> Unit,
+    onSimSelected: (Int) -> Unit,
     onSendClick: () -> Unit
 ) {
     val smsStats = remember(inputText) {
         if (inputText.length > 90) {
-            val parts = AndroidSmsMessage.calculateLength(inputText, false)
-            val msgCount = parts[0]
-            val remaining = parts[2]
-            if (msgCount > 1) "$remaining · $msgCount SMS" else "$remaining"
+            val parts = runCatching { AndroidSmsMessage.calculateLength(inputText, false) }.getOrNull()
+            if (parts != null && parts.size >= 3) {
+                val msgCount = parts[0]
+                val remaining = parts[2]
+                if (msgCount > 1) "$remaining · $msgCount SMS" else "$remaining"
+            } else {
+                null
+            }
         } else {
             null
         }
@@ -401,6 +449,52 @@ private fun ChatComposerBar(
                 .navigationBarsPadding()
         ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            if (availableSims.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    availableSims.forEach { sim ->
+                        FilterChip(
+                            selected = selectedSimId == sim.subscriptionId,
+                            onClick = { onSimSelected(sim.subscriptionId) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.SimCard,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = sim.label,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("sim_chip_${sim.slotIndex}")
+                        )
+                    }
+                }
+            }
+
+            if (!validationError.isNullOrBlank()) {
+                Text(
+                    text = validationError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

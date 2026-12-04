@@ -173,7 +173,7 @@ fun MessageBubble(
                 }
             }
 
-            if (isLastInGroup || isFailed) {
+            if (isLastInGroup || isFailed || message.deliveryStatus == DeliveryStatus.SENDING) {
                 Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -198,6 +198,12 @@ fun MessageBubble(
                                     contentDescription = "Sending",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Sending",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
@@ -227,8 +233,9 @@ fun MessageBubble(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
+                                val reason = message.failureReason ?: "Not sent"
                                 Text(
-                                    text = "Not sent · Tap to retry",
+                                    text = "$reason · Tap to retry",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error
                                 )

@@ -15,8 +15,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.PermContactCalendar
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,7 +50,9 @@ fun SettingsSheet(
     permissions: PermissionSnapshot,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onRequestDefaultSms: () -> Unit,
-    onRequestPermissions: () -> Unit,
+    onRequestSmsPermissions: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
+    onRequestPhoneStatePermission: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -124,127 +128,67 @@ fun SettingsSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sms,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Default SMS App",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (permissions.isDefaultSmsApp) {
-                                    "Swift SMS is your default messaging app"
-                                } else {
-                                    "Required to delete messages & mark read"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+            SettingsStatusRow(
+                icon = Icons.Rounded.Sms,
+                title = "Default SMS App",
+                subtitle = if (permissions.isDefaultSmsApp) {
+                    "Swift SMS is your default messaging app"
+                } else {
+                    "Required to delete messages & mark read"
+                },
+                isGranted = permissions.isDefaultSmsApp,
+                actionLabel = "Enable",
+                actionTag = "settings_set_default_sms",
+                onActionClick = onRequestDefaultSms
+            )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-                    if (permissions.isDefaultSmsApp) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Active",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        FilledTonalButton(
-                            onClick = onRequestDefaultSms,
-                            modifier = Modifier.testTag("settings_set_default_sms")
-                        ) {
-                            Text("Enable")
-                        }
-                    }
-                }
-            }
+            SettingsStatusRow(
+                icon = Icons.Rounded.Security,
+                title = "SMS Access",
+                subtitle = if (permissions.hasCoreSmsPermissions) {
+                    "Read, send, and receive SMS granted"
+                } else {
+                    "Required for offline SMS messaging"
+                },
+                isGranted = permissions.hasCoreSmsPermissions,
+                actionLabel = "Grant",
+                actionTag = "settings_grant_sms",
+                onActionClick = onRequestSmsPermissions
+            )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "SMS & Contacts Access",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            val statusText = buildString {
-                                append(if (permissions.hasCoreSmsPermissions) "SMS granted" else "SMS missing")
-                                append(" · ")
-                                append(if (permissions.hasReadContacts) "Contacts granted" else "Contacts optional")
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+            SettingsStatusRow(
+                icon = Icons.Rounded.PermContactCalendar,
+                title = "Contacts Access",
+                subtitle = if (permissions.hasReadContacts) {
+                    "Showing saved contact names & photos"
+                } else {
+                    "Optional · Enable to resolve contact names"
+                },
+                isGranted = permissions.hasReadContacts,
+                actionLabel = "Allow",
+                actionTag = "settings_grant_contacts",
+                onActionClick = onRequestContactsPermission
+            )
 
-                    if (!permissions.hasCoreSmsPermissions || !permissions.hasReadContacts) {
-                        Spacer(modifier = Modifier.width(10.dp))
-                        FilledTonalButton(
-                            onClick = onRequestPermissions,
-                            modifier = Modifier.testTag("settings_grant_permissions")
-                        ) {
-                            Text("Grant")
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Granted",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            SettingsStatusRow(
+                icon = Icons.Rounded.SimCard,
+                title = "Dual-SIM & Signal Info",
+                subtitle = if (permissions.hasReadPhoneState) {
+                    "SIM selection & network checks active"
+                } else {
+                    "Optional · Enable for multi-SIM selection"
+                },
+                isGranted = permissions.hasReadPhoneState,
+                actionLabel = "Allow",
+                actionTag = "settings_grant_phone_state",
+                onActionClick = onRequestPhoneStatePermission
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -267,10 +211,77 @@ fun SettingsSheet(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "Offline Native Mode · Uses Android Telephony & carrier SMS without internet.",
+                        text = "Offline Native Mode · Works without Wi-Fi or mobile data. Requires an active SIM card, cellular signal, and carrier SMS service.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsStatusRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    isGranted: Boolean,
+    actionLabel: String,
+    actionTag: String,
+    onActionClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            if (isGranted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Active",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                FilledTonalButton(
+                    onClick = onActionClick,
+                    modifier = Modifier.testTag(actionTag)
+                ) {
+                    Text(actionLabel)
                 }
             }
         }

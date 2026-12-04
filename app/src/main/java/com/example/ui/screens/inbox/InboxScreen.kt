@@ -40,28 +40,35 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.model.CellularReadiness
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.ui.components.AvatarBadge
+import com.example.ui.components.CellularWarningBanner
 import com.example.ui.components.ConversationListItem
 import com.example.ui.components.DefaultSmsBanner
+import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PermissionGateView
+import com.example.ui.util.ClipboardHelper
 import kotlinx.coroutines.launch
 
 @Composable
@@ -75,6 +82,7 @@ fun InboxScreen(
     onNewMessageClick: () -> Unit,
     onMarkThreadRead: (Long) -> Unit,
     onDeleteThread: (Long) -> Unit,
+    onDismissSyncError: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRequestDefaultSms: () -> Unit,
@@ -82,9 +90,21 @@ fun InboxScreen(
     onOpenSettingsSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    var pendingDeleteConversation by remember { mutableStateOf<Conversation?>(null) }
+
+    pendingDeleteConversation?.let { target ->
+        DeleteConversationDialog(
+            conversationTitle = target.displayTitle,
+            onConfirm = {
+                pendingDeleteConversation = null
+                onDeleteThread(target.threadId)
+            },
+            onDismiss = { pendingDeleteConversation = null }
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -144,7 +164,7 @@ fun InboxScreen(
                     )
                     if (uiState.permissions.hasCoreSmsPermissions) {
                         val subtitle = when {
-                            uiState.totalUnreadCount > 0 -> "${uiState.totalUnreadCount} unread"
+                            uiState.totalUnreadCount > 0 -> "${uiState.totalUnreadCount} unread · Offline SMS"
                             else -> "Offline SMS ready"
                         }
                         Text(
@@ -179,7 +199,9 @@ fun InboxScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     PermissionGateView(
+                        isDefaultSmsApp = uiState.permissions.isDefaultSmsApp,
                         onRequestPermissions = onRequestPermissions,
+                        onRequestDefaultSms = onRequestDefaultSms,
                         onOpenSettings = onOpenAppSettings
                     )
                 }
@@ -245,6 +267,35 @@ fun InboxScreen(
                 )
             }
 
+            val syncError = uiState.syncError
+            if (!syncError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = syncError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onDismissSyncError) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
+
             val hasContent = uiState.conversations.isNotEmpty() || uiState.matchingContacts.isNotEmpty()
 
             if (!hasContent && !uiState.isLoading) {
@@ -257,6 +308,14 @@ fun InboxScreen(
                         bottom = 96.dp
                     )
                 ) {
+                    if (uiState.cellularStatus.readiness != CellularReadiness.READY) {
+                        item(key = "cellular_warning") {
+                            CellularWarningBanner(
+                                cellularStatus = uiState.cellularStatus,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                    }
                     if (uiState.showDefaultSmsBanner) {
                         item(key = "default_sms_banner") {
                             DefaultSmsBanner(
@@ -308,6 +367,15 @@ fun InboxScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (uiState.cellularStatus.readiness != CellularReadiness.READY) {
+                        item(key = "cellular_warning") {
+                            CellularWarningBanner(
+                                cellularStatus = uiState.cellularStatus,
+                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
                     if (uiState.showDefaultSmsBanner) {
                         item(key = "default_sms_banner") {
                             DefaultSmsBanner(
@@ -328,9 +396,13 @@ fun InboxScreen(
                             isDefaultSmsApp = uiState.permissions.isDefaultSmsApp,
                             onClick = { onConversationClick(conversation) },
                             onMarkRead = { onMarkThreadRead(conversation.threadId) },
-                            onDelete = { onDeleteThread(conversation.threadId) },
+                            onDelete = { pendingDeleteConversation = conversation },
                             onCopyNumber = {
-                                clipboard.setText(AnnotatedString(conversation.formattedAddress))
+                                ClipboardHelper.copyText(
+                                    context = context,
+                                    label = "Phone number",
+                                    text = conversation.formattedAddress
+                                )
                                 scope.launch {
                                     snackbarHostState.showSnackbar("Copied ${conversation.formattedAddress}")
                                 }

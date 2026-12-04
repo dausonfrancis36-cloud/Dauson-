@@ -7,6 +7,8 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
+import com.example.domain.model.CellularReadiness
+import com.example.domain.model.CellularStatus
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.domain.model.ThemeMode
@@ -33,9 +35,12 @@ data class InboxUiState(
         hasSendSms = false,
         hasReceiveSms = false,
         hasReadContacts = false,
+        hasReadPhoneState = false,
         isDefaultSmsApp = false
     ),
+    val cellularStatus: CellularStatus = CellularStatus(CellularReadiness.READY),
     val isLoading: Boolean = false,
+    val syncError: String? = null,
     val showDefaultSmsBanner: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM
 )
@@ -52,7 +57,9 @@ class InboxViewModel(
         smsRepository.conversations,
         smsRepository.contacts,
         smsRepository.permissions,
+        smsRepository.cellularStatus,
         smsRepository.isLoading,
+        smsRepository.lastSyncError,
         _searchQuery,
         _filter,
         preferencesRepository.isDefaultSmsBannerDismissed,
@@ -63,11 +70,13 @@ class InboxViewModel(
         @Suppress("UNCHECKED_CAST")
         val allContacts = values[1] as List<ContactInfo>
         val perms = values[2] as PermissionSnapshot
-        val loading = values[3] as Boolean
-        val query = values[4] as String
-        val filter = values[5] as InboxFilter
-        val bannerDismissed = values[6] as Boolean
-        val themeMode = values[7] as ThemeMode
+        val cellular = values[3] as CellularStatus
+        val loading = values[4] as Boolean
+        val syncError = values[5] as String?
+        val query = values[6] as String
+        val filter = values[7] as InboxFilter
+        val bannerDismissed = values[8] as Boolean
+        val themeMode = values[9] as ThemeMode
 
         val trimmedQuery = query.trim()
         val normalizedQueryDigits = trimmedQuery.filter { it.isDigit() }
@@ -116,7 +125,9 @@ class InboxViewModel(
             filter = filter,
             totalUnreadCount = totalUnread,
             permissions = perms,
+            cellularStatus = cellular,
             isLoading = loading,
+            syncError = syncError,
             showDefaultSmsBanner = perms.hasCoreSmsPermissions && !perms.isDefaultSmsApp && !bannerDismissed,
             themeMode = themeMode
         )
@@ -156,6 +167,10 @@ class InboxViewModel(
         viewModelScope.launch {
             preferencesRepository.setDefaultSmsBannerDismissed(true)
         }
+    }
+
+    fun dismissSyncError() {
+        smsRepository.clearSyncError()
     }
 
     fun setThemeMode(mode: ThemeMode) {

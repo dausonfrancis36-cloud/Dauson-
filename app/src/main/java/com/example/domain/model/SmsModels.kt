@@ -33,7 +33,8 @@ data class SmsMessage(
     val type: MessageType,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.NONE,
     val isRead: Boolean = true,
-    val localTag: String? = null
+    val localTag: String? = null,
+    val failureReason: String? = null
 )
 
 data class Conversation(
@@ -60,6 +61,42 @@ data class ContactInfo(
     val phoneTypeLabel: String,
     val photoUri: String?
 )
+
+data class SimCardInfo(
+    val subscriptionId: Int,
+    val slotIndex: Int,
+    val displayName: String,
+    val carrierName: String,
+    val phoneNumber: String? = null
+) {
+    val label: String
+        get() = buildString {
+            append("SIM ${slotIndex + 1}")
+            val name = carrierName.ifBlank { displayName }
+            if (name.isNotBlank()) {
+                append(" · ")
+                append(name)
+            }
+        }
+}
+
+enum class CellularReadiness {
+    READY,
+    NO_TELEPHONY_HARDWARE,
+    AIRPLANE_MODE_ON,
+    NO_SIM_CARD,
+    SIM_LOCKED,
+    NO_CELLULAR_SIGNAL
+}
+
+data class CellularStatus(
+    val readiness: CellularReadiness,
+    val activeSims: List<SimCardInfo> = emptyList(),
+    val statusMessage: String? = null
+) {
+    val canAttemptSend: Boolean
+        get() = readiness == CellularReadiness.READY
+}
 
 enum class ThemeMode {
     SYSTEM,

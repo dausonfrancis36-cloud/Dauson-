@@ -8,21 +8,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.example.di.AppContainer
 import com.example.platform.sms.SmsNotificationHelper
 import com.example.ui.DeepLinkTarget
 import com.example.ui.SwiftSmsApp
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var appContainer: AppContainer
     private var pendingDeepLink by mutableStateOf<DeepLinkTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        appContainer = AppContainer(applicationContext)
+        val appContainer = (application as SwiftSmsApplication).appContainer
         SmsNotificationHelper.ensureChannel(applicationContext)
         pendingDeepLink = parseIntentToTarget(intent)
 

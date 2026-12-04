@@ -101,20 +101,27 @@ fun SwiftSmsApp(
 
     var showSettingsSheet by remember { mutableStateOf(false) }
 
-    val requiredPermissions = remember {
+    // Request only core SMS permissions (+ notifications on Android 13+) upfront;
+    // Contacts and Dual-SIM permissions are requested only when needed.
+    val coreSmsPermissions = remember {
         buildList {
             add(Manifest.permission.READ_SMS)
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.RECEIVE_SMS)
-            add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }.toTypedArray()
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        inboxViewModel.onPermissionsUpdated()
+    }
+
+    val singlePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
     ) {
         inboxViewModel.onPermissionsUpdated()
     }
@@ -213,7 +220,8 @@ fun SwiftSmsApp(
                                 detailPane = TabletDetailPane.None
                             }
                         },
-                        onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                        onDismissSyncError = inboxViewModel::dismissSyncError,
+                        onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
                         onOpenAppSettings = openAppSettings,
                         onRequestDefaultSms = requestDefaultSms,
                         onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
@@ -262,7 +270,7 @@ fun SwiftSmsApp(
                                         )
                                     },
                                     onRequestContactsPermission = {
-                                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                                        singlePermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                                     },
                                     onBackClick = { detailPane = TabletDetailPane.None }
                                 )
@@ -287,6 +295,7 @@ fun SwiftSmsApp(
                                     showBackButton = false,
                                     onBackClick = { detailPane = TabletDetailPane.None },
                                     onInputChanged = chatViewModel::onInputTextChanged,
+                                    onSimSelected = chatViewModel::onSimSelected,
                                     onSendClick = chatViewModel::sendMessage,
                                     onRetryMessage = chatViewModel::retryMessage,
                                     onDeleteMessage = chatViewModel::deleteMessage,
@@ -317,6 +326,7 @@ fun SwiftSmsApp(
                                 draft = deepLinkTarget.draftBody
                             )
                         ) {
+                            popUpTo(Routes.INBOX) { inclusive = false }
                             launchSingleTop = true
                         }
                         onDeepLinkConsumed()
@@ -373,7 +383,8 @@ fun SwiftSmsApp(
                             },
                             onMarkThreadRead = inboxViewModel::markThreadAsRead,
                             onDeleteThread = inboxViewModel::deleteThread,
-                            onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                            onDismissSyncError = inboxViewModel::dismissSyncError,
+                            onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
                             onOpenAppSettings = openAppSettings,
                             onRequestDefaultSms = requestDefaultSms,
                             onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
@@ -397,7 +408,7 @@ fun SwiftSmsApp(
                                 }
                             },
                             onRequestContactsPermission = {
-                                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                                singlePermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                             },
                             onBackClick = { navController.popBackStack() }
                         )
@@ -444,6 +455,7 @@ fun SwiftSmsApp(
                             showBackButton = true,
                             onBackClick = { navController.popBackStack() },
                             onInputChanged = chatViewModel::onInputTextChanged,
+                            onSimSelected = chatViewModel::onSimSelected,
                             onSendClick = chatViewModel::sendMessage,
                             onRetryMessage = chatViewModel::retryMessage,
                             onDeleteMessage = chatViewModel::deleteMessage,
@@ -466,9 +478,17 @@ fun SwiftSmsApp(
                         showSettingsSheet = false
                         requestDefaultSms()
                     },
-                    onRequestPermissions = {
+                    onRequestSmsPermissions = {
                         showSettingsSheet = false
-                        permissionLauncher.launch(requiredPermissions)
+                        multiPermissionLauncher.launch(coreSmsPermissions)
+                    },
+                    onRequestContactsPermission = {
+                        showSettingsSheet = false
+                        singlePermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    },
+                    onRequestPhoneStatePermission = {
+                        showSettingsSheet = false
+                        singlePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                     },
                     onDismiss = { showSettingsSheet = false }
                 )

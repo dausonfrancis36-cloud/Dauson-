@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.PhoneNumberValidator
+import com.example.data.sms.PhoneValidationResult
 import com.example.data.sms.SmsRepository
 import com.example.domain.model.ContactInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +18,8 @@ data class NewMessageUiState(
     val query: String = "",
     val contacts: List<ContactInfo> = emptyList(),
     val hasContactsPermission: Boolean = false,
-    val directNumberCandidate: String? = null
+    val directNumberCandidate: String? = null,
+    val inputError: String? = null
 )
 
 class NewMessageViewModel(
@@ -43,12 +46,19 @@ class NewMessageViewModel(
             }
         }
 
-        val isDialable = trimmed.isNotBlank() &&
-            trimmed.all { it.isDigit() || it in setOf('+', '-', '(', ')', ' ') } &&
-            queryDigits.length >= 3
+        val validation = if (trimmed.isNotBlank() && trimmed.none { it.isLetter() }) {
+            PhoneNumberValidator.validate(trimmed)
+        } else {
+            null
+        }
 
-        val formattedCandidate = if (isDialable) {
-            ContactsDataSource.formatDisplayNumber(trimmed)
+        val formattedCandidate = when (validation) {
+            is PhoneValidationResult.Valid -> ContactsDataSource.formatDisplayNumber(validation.sanitizedAddress)
+            else -> null
+        }
+
+        val inputError = if (validation is PhoneValidationResult.Invalid && trimmed.length >= 3) {
+            validation.reason
         } else {
             null
         }
@@ -57,7 +67,8 @@ class NewMessageViewModel(
             query = query,
             contacts = filteredContacts,
             hasContactsPermission = perms.hasReadContacts,
-            directNumberCandidate = formattedCandidate
+            directNumberCandidate = formattedCandidate,
+            inputError = inputError
         )
     }.stateIn(
         scope = viewModelScope,

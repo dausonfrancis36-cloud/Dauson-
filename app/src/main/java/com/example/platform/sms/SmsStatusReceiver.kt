@@ -2,24 +2,29 @@ package com.example.platform.sms
 
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.Telephony
+import android.telephony.SmsManager
+import androidx.core.net.toUri
 import com.example.data.sms.SmsSyncBus
 
 class SmsStatusReceiver : BroadcastReceiver() {
 
-    override fun onReceive(context: Context, intent: Intent) {
-        val tag = intent.getStringExtra(EXTRA_LOCAL_TAG) ?: return
-        val messageUriString = intent.getStringExtra(EXTRA_MESSAGE_URI)
-        val messageUri = messageUriString?.let { Uri.parse(it) }
+    override fun onReceive(context: Context, intent: Intent?) {
+        val safeIntent = intent ?: return
+        val tag = safeIntent.getStringExtra(EXTRA_LOCAL_TAG) ?: return
+        val messageUriString = safeIntent.getStringExtra(EXTRA_MESSAGE_URI)
+        val messageUri = messageUriString?.let { runCatching { it.toUri() }.getOrNull() }
 
-        when (intent.action) {
+        when (safeIntent.action) {
             ACTION_SMS_SENT -> {
                 val success = resultCode == Activity.RESULT_OK
-                SmsDeliveryTracker.markSent(tag, success)
+                val failureReason = if (success) null else mapSmsErrorReason(resultCode)
+                SmsDeliveryTracker.markSent(tag, success, failureReason)
+
                 if (messageUri != null && DefaultSmsHelper.isDefaultSmsApp(context)) {
                     val values = ContentValues().apply {
                         put(
@@ -31,9 +36,20 @@ class SmsStatusReceiver : BroadcastReceiver() {
                             if (success) Telephony.Sms.STATUS_PENDING else Telephony.Sms.STATUS_FAILED
                         )
                     }
-                    runCatching { context.contentResolver.update(messageUri, values, null, null) }
+                    val updated = runCatching {
+                        context.contentResolver.update(messageUri, values, null, null)
+                    }.getOrDefault(0)
+
+                    if (updated > 0) {
+                        if (!success && failureReason != null) {
+                            runCatching { ContentUris.parseId(messageUri) }
+                                .getOrNull()
+                                ?.let { id -> SmsDeliveryTracker.recordFailureReasonForId(id, failureReason) }
+                        }
+                        SmsDeliveryTracker.removeByTag(tag)
+                    }
                 }
-                SmsSyncBus.notifyChanged()
+                SmsSyncBus.notifyChanged(delayMs = 0L)
             }
 
             ACTION_SMS_DELIVERED -> {
@@ -45,8 +61,22 @@ class SmsStatusReceiver : BroadcastReceiver() {
                     }
                     runCatching { context.contentResolver.update(messageUri, values, null, null) }
                 }
-                SmsSyncBus.notifyChanged()
+                SmsSyncBus.notifyChanged(delayMs = 0L)
             }
+        }
+    }
+
+    private fun mapSmsErrorReason(resultCode: Int): String {
+        return when (resultCode) {
+            SmsManager.RESULT_ERROR_NO_SERVICE -> "No cellular service"
+            SmsManager.RESULT_ERROR_RADIO_OFF -> "Cellular radio off or Airplane Mode"
+            SmsManager.RESULT_ERROR_NULL_PDU -> "Invalid message data"
+            SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "SMS send limit exceeded"
+            SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED -> "Short code messaging not allowed"
+            SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "Short code blocked by carrier"
+            SmsManager.RESULT_ERROR_FDN_CHECK_FAILURE -> "Blocked by Fixed Dialing Numbers"
+            SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "Carrier failed to send message"
+            else -> "Message failed to send (error $resultCode)"
         }
     }
 

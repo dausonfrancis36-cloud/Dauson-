@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,12 +12,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SimCardAlert
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.SignalCellularOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +44,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.model.CellularReadiness
+import com.example.domain.model.CellularStatus
 
 @Composable
 fun EmptyStateView(
@@ -101,14 +112,17 @@ fun EmptyStateView(
 
 @Composable
 fun PermissionGateView(
+    isDefaultSmsApp: Boolean,
     onRequestPermissions: () -> Unit,
+    onRequestDefaultSms: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -116,7 +130,7 @@ fun PermissionGateView(
             shape = RoundedCornerShape(28.dp),
             tonalElevation = 2.dp,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.widthIn(max = 260.dp)
+            modifier = Modifier.widthIn(max = 240.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_sms_empty_1796384592260),
@@ -124,12 +138,12 @@ fun PermissionGateView(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(175.dp)
+                    .height(160.dp)
                     .clip(RoundedCornerShape(28.dp))
             )
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Text(
             text = stringResource(R.string.permissions_title),
@@ -138,45 +152,52 @@ fun PermissionGateView(
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
             text = stringResource(R.string.permissions_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 340.dp)
+            modifier = Modifier.widthIn(max = 350.dp)
         )
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.widthIn(max = 340.dp)
+            modifier = Modifier.widthIn(max = 350.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.WifiOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Works offline without Wi-Fi or mobile data (requires active SIM card & cellular signal).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Text(
-                    text = "100% offline · No internet or cloud required",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    text = "Android ${Build.VERSION.RELEASE} · Default SMS status: ${if (isDefaultSmsApp) "Active" else "Not set"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Button(
             onClick = onRequestPermissions,
@@ -195,7 +216,21 @@ fun PermissionGateView(
             Text(stringResource(R.string.grant_permissions))
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        if (!isDefaultSmsApp) {
+            Spacer(modifier = Modifier.height(10.dp))
+            FilledTonalButton(
+                onClick = onRequestDefaultSms,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 300.dp)
+                    .height(48.dp)
+                    .testTag("onboarding_default_sms_button")
+            ) {
+                Text(stringResource(R.string.set_default))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         OutlinedButton(
             onClick = onOpenSettings,
@@ -275,4 +310,88 @@ fun DefaultSmsBanner(
             }
         }
     }
+}
+
+@Composable
+fun CellularWarningBanner(
+    cellularStatus: CellularStatus,
+    modifier: Modifier = Modifier
+) {
+    val message = cellularStatus.statusMessage ?: return
+    val icon = when (cellularStatus.readiness) {
+        CellularReadiness.AIRPLANE_MODE_ON -> Icons.Rounded.AirplanemodeActive
+        CellularReadiness.NO_SIM_CARD, CellularReadiness.SIM_LOCKED -> Icons.Rounded.SimCardAlert
+        CellularReadiness.NO_CELLULAR_SIGNAL -> Icons.Rounded.SignalCellularOff
+        CellularReadiness.NO_TELEPHONY_HARDWARE -> Icons.Rounded.WarningAmber
+        CellularReadiness.READY -> return
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}
+
+@Composable
+fun DeleteConversationDialog(
+    conversationTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Delete conversation?",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                text = "This will permanently delete all SMS messages in your conversation with $conversationTitle from your device.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_delete_conversation")
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_delete_conversation")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

@@ -99,7 +99,7 @@ fun NewMessageScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -147,7 +147,7 @@ fun NewMessageScreen(
                                         keyboardActions = KeyboardActions(
                                             onGo = {
                                                 uiState.directNumberCandidate?.let {
-                                                    onRecipientSelected(it)
+                                                    onRecipientSelected(uiState.query.trim())
                                                 }
                                             }
                                         ),
@@ -172,6 +172,19 @@ fun NewMessageScreen(
                             }
                         }
                     }
+
+                    val inputError = uiState.inputError
+                    if (!inputError.isNullOrBlank() && uiState.contacts.isEmpty()) {
+                        Text(
+                            text = inputError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 44.dp, end = 16.dp, bottom = 10.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
             }
@@ -269,7 +282,10 @@ fun NewMessageScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            FilledTonalButton(onClick = onRequestContactsPermission) {
+                            FilledTonalButton(
+                                onClick = onRequestContactsPermission,
+                                modifier = Modifier.testTag("allow_contacts_button")
+                            ) {
                                 Text("Allow")
                             }
                         }

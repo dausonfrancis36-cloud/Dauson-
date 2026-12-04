@@ -2,8 +2,8 @@ package com.example.ui.components
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.LruCache
+import androidx.core.net.toUri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -133,7 +133,7 @@ private fun extractInitials(displayName: String): String? {
 private suspend fun loadContactBitmap(context: Context, uriString: String): ImageBitmap? =
     withContext(Dispatchers.IO) {
         runCatching {
-            val uri = Uri.parse(uriString)
+            val uri = uriString.toUri()
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream)?.asImageBitmap()
             }
