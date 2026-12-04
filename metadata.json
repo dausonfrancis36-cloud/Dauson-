@@ -1,0 +1,6 @@
+{
+  "name": "Swift SMS",
+  "description": "A clean, lightweight, offline-first native Android SMS messaging app built with Material Design 3.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

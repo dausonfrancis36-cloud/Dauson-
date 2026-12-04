@@ -1,0 +1,478 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.R
+import com.example.di.AppContainer
+import com.example.platform.sms.DefaultSmsHelper
+import com.example.ui.components.EmptyStateView
+import com.example.ui.screens.chat.ChatScreen
+import com.example.ui.screens.chat.ChatViewModel
+import com.example.ui.screens.inbox.InboxScreen
+import com.example.ui.screens.inbox.InboxViewModel
+import com.example.ui.screens.newmessage.NewMessageScreen
+import com.example.ui.screens.newmessage.NewMessageViewModel
+import com.example.ui.screens.settings.SettingsSheet
+import com.example.ui.theme.SwiftSmsTheme
+
+data class DeepLinkTarget(
+    val address: String,
+    val threadId: Long = -1L,
+    val draftBody: String? = null
+)
+
+private object Routes {
+    const val INBOX = "inbox"
+    const val NEW_MESSAGE = "new_message"
+    const val CHAT = "chat?threadId={threadId}&address={address}&draft={draft}"
+
+    fun chatRoute(threadId: Long, address: String, draft: String? = null): String {
+        val encodedAddr = Uri.encode(address)
+        val encodedDraft = Uri.encode(draft.orEmpty())
+        return "chat?threadId=$threadId&address=$encodedAddr&draft=$encodedDraft"
+    }
+}
+
+private sealed interface TabletDetailPane {
+    data object None : TabletDetailPane
+    data object NewMessage : TabletDetailPane
+    data class Chat(
+        val threadId: Long,
+        val address: String,
+        val draft: String? = null
+    ) : TabletDetailPane
+}
+
+@Composable
+fun SwiftSmsApp(
+    appContainer: AppContainer,
+    deepLinkTarget: DeepLinkTarget?,
+    onDeepLinkConsumed: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val inboxViewModel: InboxViewModel = viewModel(
+        factory = InboxViewModel.Factory(
+            smsRepository = appContainer.smsRepository,
+            preferencesRepository = appContainer.userPreferencesRepository
+        )
+    )
+    val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
+
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.SEND_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        inboxViewModel.onPermissionsUpdated()
+    }
+
+    val defaultSmsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        inboxViewModel.onPermissionsUpdated()
+    }
+
+    val openAppSettings = {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        )
+        runCatching { context.startActivity(intent) }
+        Unit
+    }
+
+    val requestDefaultSms = {
+        DefaultSmsHelper.createRequestDefaultSmsIntent(context)?.let { intent ->
+            runCatching { defaultSmsLauncher.launch(intent) }
+        }
+        Unit
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                inboxViewModel.onPermissionsUpdated()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    SwiftSmsTheme(themeMode = inboxState.themeMode) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            val isExpandedLayout = maxWidth >= 840.dp
+
+            if (isExpandedLayout) {
+                var detailPane by remember { mutableStateOf<TabletDetailPane>(TabletDetailPane.None) }
+
+                LaunchedEffect(deepLinkTarget) {
+                    if (deepLinkTarget != null) {
+                        val resolvedThread = if (deepLinkTarget.threadId > 0L) {
+                            deepLinkTarget.threadId
+                        } else {
+                            inboxViewModel.resolveThreadIdForAddress(deepLinkTarget.address)
+                        }
+                        detailPane = TabletDetailPane.Chat(
+                            threadId = resolvedThread,
+                            address = deepLinkTarget.address,
+                            draft = deepLinkTarget.draftBody
+                        )
+                        onDeepLinkConsumed()
+                    }
+                }
+
+                if (detailPane !is TabletDetailPane.None) {
+                    BackHandler {
+                        detailPane = TabletDetailPane.None
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    InboxScreen(
+                        uiState = inboxState,
+                        selectedThreadId = (detailPane as? TabletDetailPane.Chat)?.threadId,
+                        onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
+                        onFilterSelected = inboxViewModel::onFilterSelected,
+                        onConversationClick = { conv ->
+                            detailPane = TabletDetailPane.Chat(
+                                threadId = conv.threadId,
+                                address = conv.address
+                            )
+                        },
+                        onContactClick = { contact ->
+                            val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                            detailPane = TabletDetailPane.Chat(
+                                threadId = tid,
+                                address = contact.phoneNumber
+                            )
+                        },
+                        onNewMessageClick = {
+                            detailPane = TabletDetailPane.NewMessage
+                        },
+                        onMarkThreadRead = inboxViewModel::markThreadAsRead,
+                        onDeleteThread = { tid ->
+                            inboxViewModel.deleteThread(tid)
+                            if ((detailPane as? TabletDetailPane.Chat)?.threadId == tid) {
+                                detailPane = TabletDetailPane.None
+                            }
+                        },
+                        onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                        onOpenAppSettings = openAppSettings,
+                        onRequestDefaultSms = requestDefaultSms,
+                        onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                        onOpenSettingsSheet = { showSettingsSheet = true },
+                        modifier = Modifier
+                            .width(380.dp)
+                            .fillMaxHeight()
+                    )
+
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        when (val pane = detailPane) {
+                            TabletDetailPane.None -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    EmptyStateView(
+                                        title = "Select a conversation",
+                                        subtitle = "Choose a thread on the left or start a new offline SMS message.",
+                                        actionLabel = stringResource(R.string.new_message),
+                                        onActionClick = { detailPane = TabletDetailPane.NewMessage }
+                                    )
+                                }
+                            }
+
+                            TabletDetailPane.NewMessage -> {
+                                val newMessageViewModel: NewMessageViewModel = viewModel(
+                                    factory = NewMessageViewModel.Factory(appContainer.smsRepository)
+                                )
+                                val newMessageState by newMessageViewModel.uiState.collectAsStateWithLifecycle()
+
+                                NewMessageScreen(
+                                    uiState = newMessageState,
+                                    onQueryChanged = newMessageViewModel::onQueryChanged,
+                                    onRecipientSelected = { address ->
+                                        val tid = newMessageViewModel.findExistingThreadId(address)
+                                        detailPane = TabletDetailPane.Chat(
+                                            threadId = tid,
+                                            address = address
+                                        )
+                                    },
+                                    onRequestContactsPermission = {
+                                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                                    },
+                                    onBackClick = { detailPane = TabletDetailPane.None }
+                                )
+                            }
+
+                            is TabletDetailPane.Chat -> {
+                                val chatViewModel: ChatViewModel = viewModel(
+                                    key = "tablet_chat_${pane.threadId}_${pane.address}",
+                                    factory = ChatViewModel.Factory(
+                                        threadId = pane.threadId,
+                                        address = pane.address,
+                                        initialDraft = pane.draft,
+                                        smsRepository = appContainer.smsRepository,
+                                        preferencesRepository = appContainer.userPreferencesRepository
+                                    )
+                                )
+                                val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
+
+                                ChatScreen(
+                                    uiState = chatState,
+                                    events = chatViewModel.events,
+                                    showBackButton = false,
+                                    onBackClick = { detailPane = TabletDetailPane.None },
+                                    onInputChanged = chatViewModel::onInputTextChanged,
+                                    onSendClick = chatViewModel::sendMessage,
+                                    onRetryMessage = chatViewModel::retryMessage,
+                                    onDeleteMessage = chatViewModel::deleteMessage,
+                                    onDeleteConversation = {
+                                        chatViewModel.deleteConversation {
+                                            detailPane = TabletDetailPane.None
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val navController = rememberNavController()
+
+                LaunchedEffect(deepLinkTarget) {
+                    if (deepLinkTarget != null) {
+                        val resolvedThread = if (deepLinkTarget.threadId > 0L) {
+                            deepLinkTarget.threadId
+                        } else {
+                            inboxViewModel.resolveThreadIdForAddress(deepLinkTarget.address)
+                        }
+                        navController.navigate(
+                            Routes.chatRoute(
+                                threadId = resolvedThread,
+                                address = deepLinkTarget.address,
+                                draft = deepLinkTarget.draftBody
+                            )
+                        ) {
+                            launchSingleTop = true
+                        }
+                        onDeepLinkConsumed()
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.INBOX,
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Start,
+                            animationSpec = tween(240)
+                        )
+                    },
+                    exitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Start,
+                            animationSpec = tween(240)
+                        )
+                    },
+                    popEnterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.End,
+                            animationSpec = tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.End,
+                            animationSpec = tween(240)
+                        )
+                    }
+                ) {
+                    composable(Routes.INBOX) {
+                        InboxScreen(
+                            uiState = inboxState,
+                            selectedThreadId = null,
+                            onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
+                            onFilterSelected = inboxViewModel::onFilterSelected,
+                            onConversationClick = { conv ->
+                                navController.navigate(
+                                    Routes.chatRoute(conv.threadId, conv.address)
+                                )
+                            },
+                            onContactClick = { contact ->
+                                val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                navController.navigate(
+                                    Routes.chatRoute(tid, contact.phoneNumber)
+                                )
+                            },
+                            onNewMessageClick = {
+                                navController.navigate(Routes.NEW_MESSAGE)
+                            },
+                            onMarkThreadRead = inboxViewModel::markThreadAsRead,
+                            onDeleteThread = inboxViewModel::deleteThread,
+                            onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                            onOpenAppSettings = openAppSettings,
+                            onRequestDefaultSms = requestDefaultSms,
+                            onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                            onOpenSettingsSheet = { showSettingsSheet = true }
+                        )
+                    }
+
+                    composable(Routes.NEW_MESSAGE) {
+                        val newMessageViewModel: NewMessageViewModel = viewModel(
+                            factory = NewMessageViewModel.Factory(appContainer.smsRepository)
+                        )
+                        val newMessageState by newMessageViewModel.uiState.collectAsStateWithLifecycle()
+
+                        NewMessageScreen(
+                            uiState = newMessageState,
+                            onQueryChanged = newMessageViewModel::onQueryChanged,
+                            onRecipientSelected = { address ->
+                                val tid = newMessageViewModel.findExistingThreadId(address)
+                                navController.navigate(Routes.chatRoute(tid, address)) {
+                                    popUpTo(Routes.INBOX)
+                                }
+                            },
+                            onRequestContactsPermission = {
+                                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.CHAT,
+                        arguments = listOf(
+                            navArgument("threadId") {
+                                type = NavType.LongType
+                                defaultValue = -1L
+                            },
+                            navArgument("address") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("draft") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val threadId = backStackEntry.arguments?.getLong("threadId") ?: -1L
+                        val rawAddress = backStackEntry.arguments?.getString("address").orEmpty()
+                        val address = Uri.decode(rawAddress)
+                        val rawDraft = backStackEntry.arguments?.getString("draft").orEmpty()
+                        val draft = Uri.decode(rawDraft).takeIf { it.isNotEmpty() }
+
+                        val chatViewModel: ChatViewModel = viewModel(
+                            key = "phone_chat_${threadId}_${address}",
+                            factory = ChatViewModel.Factory(
+                                threadId = threadId,
+                                address = address,
+                                initialDraft = draft,
+                                smsRepository = appContainer.smsRepository,
+                                preferencesRepository = appContainer.userPreferencesRepository
+                            )
+                        )
+                        val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
+
+                        ChatScreen(
+                            uiState = chatState,
+                            events = chatViewModel.events,
+                            showBackButton = true,
+                            onBackClick = { navController.popBackStack() },
+                            onInputChanged = chatViewModel::onInputTextChanged,
+                            onSendClick = chatViewModel::sendMessage,
+                            onRetryMessage = chatViewModel::retryMessage,
+                            onDeleteMessage = chatViewModel::deleteMessage,
+                            onDeleteConversation = {
+                                chatViewModel.deleteConversation {
+                                    navController.popBackStack()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (showSettingsSheet) {
+                SettingsSheet(
+                    themeMode = inboxState.themeMode,
+                    permissions = inboxState.permissions,
+                    onThemeModeSelected = inboxViewModel::setThemeMode,
+                    onRequestDefaultSms = {
+                        showSettingsSheet = false
+                        requestDefaultSms()
+                    },
+                    onRequestPermissions = {
+                        showSettingsSheet = false
+                        permissionLauncher.launch(requiredPermissions)
+                    },
+                    onDismiss = { showSettingsSheet = false }
+                )
+            }
+        }
+    }
+}

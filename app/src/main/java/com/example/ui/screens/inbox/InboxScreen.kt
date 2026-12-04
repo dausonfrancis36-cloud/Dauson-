@@ -1,0 +1,482 @@
+package com.example.ui.screens.inbox
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.ContactInfo
+import com.example.domain.model.Conversation
+import com.example.ui.components.AvatarBadge
+import com.example.ui.components.ConversationListItem
+import com.example.ui.components.DefaultSmsBanner
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.PermissionGateView
+import kotlinx.coroutines.launch
+
+@Composable
+fun InboxScreen(
+    uiState: InboxUiState,
+    selectedThreadId: Long?,
+    onSearchQueryChanged: (String) -> Unit,
+    onFilterSelected: (InboxFilter) -> Unit,
+    onConversationClick: (Conversation) -> Unit,
+    onContactClick: (ContactInfo) -> Unit,
+    onNewMessageClick: () -> Unit,
+    onMarkThreadRead: (Long) -> Unit,
+    onDeleteThread: (Long) -> Unit,
+    onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onRequestDefaultSms: () -> Unit,
+    onDismissDefaultSmsBanner: () -> Unit,
+    onOpenSettingsSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.navigationBarsPadding()
+            )
+        },
+        floatingActionButton = {
+            if (uiState.permissions.hasCoreSmsPermissions) {
+                ExtendedFloatingActionButton(
+                    onClick = onNewMessageClick,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("new_message_fab"),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.new_message)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.new_message),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .statusBarsPadding()
+        ) {
+            // Top Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (uiState.permissions.hasCoreSmsPermissions) {
+                        val subtitle = when {
+                            uiState.totalUnreadCount > 0 -> "${uiState.totalUnreadCount} unread"
+                            else -> "Offline SMS ready"
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (uiState.totalUnreadCount > 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenSettingsSheet,
+                    modifier = Modifier.testTag("settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.settings_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!uiState.permissions.hasCoreSmsPermissions) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PermissionGateView(
+                        onRequestPermissions = onRequestPermissions,
+                        onOpenSettings = onOpenAppSettings
+                    )
+                }
+                return@Scaffold
+            }
+
+            // Search Bar
+            InboxSearchBar(
+                query = uiState.searchQuery,
+                onQueryChange = onSearchQueryChanged,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
+            // Filter Chips Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = uiState.filter == InboxFilter.ALL,
+                    onClick = { onFilterSelected(InboxFilter.ALL) },
+                    label = { Text(stringResource(R.string.filter_all)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    modifier = Modifier.testTag("filter_all_chip")
+                )
+
+                FilterChip(
+                    selected = uiState.filter == InboxFilter.UNREAD,
+                    onClick = { onFilterSelected(InboxFilter.UNREAD) },
+                    label = {
+                        val label = if (uiState.totalUnreadCount > 0) {
+                            "${stringResource(R.string.filter_unread)} (${uiState.totalUnreadCount})"
+                        } else {
+                            stringResource(R.string.filter_unread)
+                        }
+                        Text(label)
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    modifier = Modifier.testTag("filter_unread_chip")
+                )
+            }
+
+            AnimatedVisibility(
+                visible = uiState.isLoading && uiState.conversations.isEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            val hasContent = uiState.conversations.isNotEmpty() || uiState.matchingContacts.isNotEmpty()
+
+            if (!hasContent && !uiState.isLoading) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = 96.dp
+                    )
+                ) {
+                    if (uiState.showDefaultSmsBanner) {
+                        item(key = "default_sms_banner") {
+                            DefaultSmsBanner(
+                                onSetDefaultClick = onRequestDefaultSms,
+                                onDismissClick = onDismissDefaultSmsBanner,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                        }
+                    }
+                    item(key = "empty_state") {
+                        val isSearching = uiState.searchQuery.isNotBlank() || uiState.filter == InboxFilter.UNREAD
+                        EmptyStateView(
+                            title = if (isSearching) {
+                                stringResource(R.string.empty_search_title)
+                            } else {
+                                stringResource(R.string.empty_inbox_title)
+                            },
+                            subtitle = if (isSearching) {
+                                stringResource(R.string.empty_search_subtitle)
+                            } else {
+                                stringResource(R.string.empty_inbox_subtitle)
+                            },
+                            actionLabel = if (isSearching) {
+                                "Show all messages"
+                            } else {
+                                stringResource(R.string.new_message)
+                            },
+                            onActionClick = {
+                                if (isSearching) {
+                                    onSearchQueryChanged("")
+                                    onFilterSelected(InboxFilter.ALL)
+                                } else {
+                                    onNewMessageClick()
+                                }
+                            }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("conversations_list"),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 6.dp,
+                        bottom = 100.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (uiState.showDefaultSmsBanner) {
+                        item(key = "default_sms_banner") {
+                            DefaultSmsBanner(
+                                onSetDefaultClick = onRequestDefaultSms,
+                                onDismissClick = onDismissDefaultSmsBanner,
+                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    items(
+                        items = uiState.conversations,
+                        key = { "conv_${it.threadId}_${it.address}" }
+                    ) { conversation ->
+                        ConversationListItem(
+                            conversation = conversation,
+                            isSelected = selectedThreadId != null && selectedThreadId == conversation.threadId,
+                            isDefaultSmsApp = uiState.permissions.isDefaultSmsApp,
+                            onClick = { onConversationClick(conversation) },
+                            onMarkRead = { onMarkThreadRead(conversation.threadId) },
+                            onDelete = { onDeleteThread(conversation.threadId) },
+                            onCopyNumber = {
+                                clipboard.setText(AnnotatedString(conversation.formattedAddress))
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Copied ${conversation.formattedAddress}")
+                                }
+                            }
+                        )
+                    }
+
+                    if (uiState.matchingContacts.isNotEmpty()) {
+                        item(key = "contacts_header") {
+                            Text(
+                                text = "Contacts",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp)
+                            )
+                        }
+
+                        items(
+                            items = uiState.matchingContacts,
+                            key = { "contact_${it.id}_${it.normalizedNumber}" }
+                        ) { contact ->
+                            ContactQuickResultRow(
+                                contact = contact,
+                                onClick = { onContactClick(contact) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(28.dp),
+        tonalElevation = 1.dp,
+        modifier = modifier.height(50.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.search_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inbox_search_input")
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("clear_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.clear_search_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactQuickResultRow(
+    contact: ContactInfo,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("search_contact_${contact.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AvatarBadge(
+                displayName = contact.displayName,
+                phoneNumber = contact.phoneNumber,
+                photoUri = contact.photoUri,
+                size = 44.dp
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = contact.displayName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${contact.phoneNumber} · ${contact.phoneTypeLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
