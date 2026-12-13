@@ -1,5 +1,6 @@
 package com.example.ui.screens.inbox
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,11 +26,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -44,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,27 +77,42 @@ import com.example.R
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
+import com.example.domain.model.MuteDurationOption
 import com.example.ui.components.AvatarBadge
 import com.example.ui.components.CellularWarningBanner
 import com.example.ui.components.ConversationListItem
 import com.example.ui.components.DefaultSmsBanner
 import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.MuteConversationDialog
 import com.example.ui.components.PermissionGateView
 import com.example.ui.util.ClipboardHelper
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 @Composable
 fun InboxScreen(
     uiState: InboxUiState,
+    events: Flow<String> = emptyFlow(),
     selectedThreadId: Long?,
     onSearchQueryChanged: (String) -> Unit,
     onFilterSelected: (InboxFilter) -> Unit,
     onConversationClick: (Conversation) -> Unit,
     onContactClick: (ContactInfo) -> Unit,
     onNewMessageClick: () -> Unit,
-    onMarkThreadRead: (Long) -> Unit,
-    onDeleteThread: (Long) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onSelectAllVisible: () -> Unit,
+    onClearSelection: () -> Unit,
+    onTogglePin: (Conversation) -> Unit,
+    onBulkPin: (Set<String>, Boolean) -> Unit,
+    onArchiveConversations: (Set<String>) -> Unit,
+    onMarkConversationsRead: (List<Conversation>) -> Unit,
+    onMarkConversationsUnread: (Set<String>) -> Unit,
+    onMuteConversations: (Set<String>, MuteDurationOption) -> Unit,
+    onUnmuteConversations: (Set<String>) -> Unit,
+    onDeleteConversations: (List<Conversation>) -> Unit,
+    onOpenArchived: () -> Unit,
     onDismissSyncError: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -97,16 +125,49 @@ fun InboxScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var pendingDeleteConversation by remember { mutableStateOf<Conversation?>(null) }
 
-    pendingDeleteConversation?.let { target ->
+    val selectedInboxConversations = remember(uiState.conversations, uiState.selectedKeys) {
+        uiState.conversations.filter { it.conversationKey in uiState.selectedKeys }
+    }
+    val inSelectionMode = selectedInboxConversations.isNotEmpty()
+
+    var pendingDeleteTargets by remember { mutableStateOf<List<Conversation>?>(null) }
+    var pendingMuteTargetKeys by remember { mutableStateOf<Pair<String, Set<String>>?>(null) }
+    var showBulkMenu by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = inSelectionMode) {
+        onClearSelection()
+    }
+
+    LaunchedEffect(events) {
+        events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    pendingDeleteTargets?.let { targets ->
+        val title = if (targets.size == 1) targets.first().displayTitle else "${targets.size} conversations"
         DeleteConversationDialog(
-            conversationTitle = target.displayTitle,
+            conversationTitle = title,
+            selectedCount = targets.size,
+            isDefaultSmsApp = uiState.permissions.isDefaultSmsApp,
             onConfirm = {
-                pendingDeleteConversation = null
-                onDeleteThread(target.threadId)
+                pendingDeleteTargets = null
+                onDeleteConversations(targets)
             },
-            onDismiss = { pendingDeleteConversation = null }
+            onRequestDefaultSms = onRequestDefaultSms,
+            onDismiss = { pendingDeleteTargets = null }
+        )
+    }
+
+    pendingMuteTargetKeys?.let { (label, keys) ->
+        MuteConversationDialog(
+            title = label,
+            onSelectDuration = { option ->
+                pendingMuteTargetKeys = null
+                onMuteConversations(keys, option)
+            },
+            onDismiss = { pendingMuteTargetKeys = null }
         )
     }
 
@@ -121,7 +182,7 @@ fun InboxScreen(
             )
         },
         floatingActionButton = {
-            if (uiState.permissions.hasCoreSmsPermissions) {
+            if (uiState.permissions.hasCoreSmsPermissions && !inSelectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = onNewMessageClick,
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -152,45 +213,187 @@ fun InboxScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
         ) {
-            // Top Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
+            if (inSelectionMode) {
+                val allPinned = selectedInboxConversations.all { it.isPinned }
+                val allMuted = selectedInboxConversations.all { it.isMuted }
+                val anyUnread = selectedInboxConversations.any { it.hasUnread }
+                val keys = selectedInboxConversations.map { it.conversationKey }.toSet()
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.dauson_sms_logo),
-                        contentDescription = stringResource(R.string.dauson_logo_cd),
-                        contentScale = ContentScale.Fit,
+                    Row(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .testTag("inbox_brand_logo")
-                    )
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onClearSelection,
+                            modifier = Modifier.testTag("inbox_selection_close")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection"
+                            )
+                        }
                         Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            text = "${selectedInboxConversations.size} selected",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (uiState.permissions.hasCoreSmsPermissions) {
-                            val subtitle = when {
-                                uiState.totalUnreadCount > 0 -> "${uiState.totalUnreadCount} unread · Offline SMS"
-                                else -> "Offline SMS ready"
+                        IconButton(
+                            onClick = { onBulkPin(keys, !allPinned) },
+                            modifier = Modifier.testTag("inbox_bulk_pin")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PushPin,
+                                contentDescription = if (allPinned) "Unpin" else "Pin to top",
+                                tint = if (allPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = { onArchiveConversations(keys) },
+                            modifier = Modifier.testTag("inbox_bulk_archive")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Archive,
+                                contentDescription = "Archive selected"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (allMuted) {
+                                    onUnmuteConversations(keys)
+                                } else {
+                                    pendingMuteTargetKeys = "${selectedInboxConversations.size} conversations" to keys
+                                }
+                            },
+                            modifier = Modifier.testTag("inbox_bulk_mute")
+                        ) {
+                            Icon(
+                                imageVector = if (allMuted) {
+                                    Icons.Outlined.NotificationsActive
+                                } else {
+                                    Icons.Outlined.NotificationsOff
+                                },
+                                contentDescription = if (allMuted) "Unmute" else "Mute"
+                            )
+                        }
+                        IconButton(
+                            onClick = { pendingDeleteTargets = selectedInboxConversations },
+                            modifier = Modifier.testTag("inbox_bulk_delete")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete selected",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showBulkMenu = true },
+                                modifier = Modifier.testTag("inbox_bulk_more")
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More bulk actions")
                             }
+                            DropdownMenu(
+                                expanded = showBulkMenu,
+                                onDismissRequest = { showBulkMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Select all") },
+                                    leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                                    onClick = {
+                                        showBulkMenu = false
+                                        onSelectAllVisible()
+                                    }
+                                )
+                                if (anyUnread) {
+                                    DropdownMenuItem(
+                                        text = { Text("Mark as read") },
+                                        leadingIcon = { Icon(Icons.Outlined.MarkChatRead, null) },
+                                        onClick = {
+                                            showBulkMenu = false
+                                            onMarkConversationsRead(selectedInboxConversations)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Mark as unread") },
+                                    leadingIcon = { Icon(Icons.Outlined.MarkChatUnread, null) },
+                                    onClick = {
+                                        showBulkMenu = false
+                                        onMarkConversationsUnread(keys)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Top Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.dauson_sms_logo),
+                            contentDescription = stringResource(R.string.dauson_logo_cd),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .testTag("inbox_brand_logo")
+                        )
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (uiState.totalUnreadCount > 0) {
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (uiState.permissions.hasCoreSmsPermissions) {
+                                val subtitle = when {
+                                    uiState.totalUnreadCount > 0 -> "${uiState.totalUnreadCount} unread · Offline SMS"
+                                    else -> "Offline SMS ready"
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (uiState.totalUnreadCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.permissions.hasCoreSmsPermissions) {
+                        IconButton(
+                            onClick = onOpenArchived,
+                            modifier = Modifier.testTag("inbox_archived_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Archive,
+                                contentDescription = "Archived conversations",
+                                tint = if (uiState.archivedCount > 0) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -198,17 +401,17 @@ fun InboxScreen(
                             )
                         }
                     }
-                }
 
-                IconButton(
-                    onClick = onOpenSettingsSheet,
-                    modifier = Modifier.testTag("settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = stringResource(R.string.settings_title),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    IconButton(
+                        onClick = onOpenSettingsSheet,
+                        modifier = Modifier.testTag("settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = stringResource(R.string.settings_title),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -328,22 +531,27 @@ fun InboxScreen(
                         end = 16.dp,
                         top = 8.dp,
                         bottom = 96.dp
-                    )
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (uiState.cellularStatus.readiness != CellularReadiness.READY) {
                         item(key = "cellular_warning") {
-                            CellularWarningBanner(
-                                cellularStatus = uiState.cellularStatus,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
+                            CellularWarningBanner(cellularStatus = uiState.cellularStatus)
                         }
                     }
                     if (uiState.showDefaultSmsBanner) {
                         item(key = "default_sms_banner") {
                             DefaultSmsBanner(
                                 onSetDefaultClick = onRequestDefaultSms,
-                                onDismissClick = onDismissDefaultSmsBanner,
-                                modifier = Modifier.padding(bottom = 12.dp)
+                                onDismissClick = onDismissDefaultSmsBanner
+                            )
+                        }
+                    }
+                    if (uiState.archivedCount > 0) {
+                        item(key = "archived_entry_row") {
+                            ArchivedEntryRow(
+                                archivedCount = uiState.archivedCount,
+                                onClick = onOpenArchived
                             )
                         }
                     }
@@ -408,17 +616,44 @@ fun InboxScreen(
                         }
                     }
 
+                    if (uiState.archivedCount > 0) {
+                        item(key = "archived_entry_row") {
+                            ArchivedEntryRow(
+                                archivedCount = uiState.archivedCount,
+                                onClick = onOpenArchived
+                            )
+                        }
+                    }
+
                     items(
                         items = uiState.conversations,
                         key = { "conv_${it.threadId}_${it.address}" }
                     ) { conversation ->
+                        val isMultiSelected = conversation.conversationKey in uiState.selectedKeys
                         ConversationListItem(
                             conversation = conversation,
-                            isSelected = selectedThreadId != null && selectedThreadId == conversation.threadId,
+                            isActiveThread = selectedThreadId != null && selectedThreadId == conversation.threadId,
+                            selectionMode = inSelectionMode,
+                            isMultiSelected = isMultiSelected,
+                            isArchiveScreen = false,
                             isDefaultSmsApp = uiState.permissions.isDefaultSmsApp,
                             onClick = { onConversationClick(conversation) },
-                            onMarkRead = { onMarkThreadRead(conversation.threadId) },
-                            onDelete = { pendingDeleteConversation = conversation },
+                            onToggleSelect = { onToggleSelect(conversation.conversationKey) },
+                            onTogglePin = { onTogglePin(conversation) },
+                            onToggleArchive = {
+                                onArchiveConversations(setOf(conversation.conversationKey))
+                            },
+                            onMarkRead = { onMarkConversationsRead(listOf(conversation)) },
+                            onMarkUnread = {
+                                onMarkConversationsUnread(setOf(conversation.conversationKey))
+                            },
+                            onMute = {
+                                pendingMuteTargetKeys = conversation.displayTitle to setOf(conversation.conversationKey)
+                            },
+                            onUnmute = {
+                                onUnmuteConversations(setOf(conversation.conversationKey))
+                            },
+                            onDelete = { pendingDeleteTargets = listOf(conversation) },
                             onCopyNumber = {
                                 ClipboardHelper.copyText(
                                     context = context,
@@ -453,6 +688,56 @@ fun InboxScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchivedEntryRow(
+    archivedCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("inbox_archived_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.Archive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Archived",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = CircleShape
+            ) {
+                Text(
+                    text = archivedCount.toString(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
             }
         }
     }

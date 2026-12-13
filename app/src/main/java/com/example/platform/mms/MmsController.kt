@@ -19,6 +19,7 @@ import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.AttachmentResolver
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.SmsSyncBus
@@ -249,7 +250,7 @@ object MmsController {
         }
     }
 
-    fun completeMmsDownload(context: Context, intent: Intent, resultCode: Int) {
+    suspend fun completeMmsDownload(context: Context, intent: Intent, resultCode: Int) {
         val pduPath = intent.getStringExtra(SmsStatusReceiver.EXTRA_PDU_PATH)
         val pduFile = pduPath?.let { File(it) }
         try {
@@ -284,19 +285,26 @@ object MmsController {
                 saveMediaPartsLocally(context, parsed.parts)
             }
 
-            val previewBody = savedText.ifBlank {
-                summarizeAttachmentTypes(parsed.parts.map { AttachmentResolver.classifyMime(it.contentType, it.fileName) })
-            }
-            val senderTitle = resolveSenderName(context, sender)
-                ?: ContactsDataSource.formatDisplayNumber(sender)
+            val isMuted = runCatching {
+                UserPreferencesRepository(context.applicationContext)
+                    .onIncomingMessageForConversation(sender, threadId)
+            }.getOrDefault(false)
 
-            SmsNotificationHelper.showIncomingSmsNotification(
-                context = context,
-                senderTitle = senderTitle,
-                address = sender,
-                threadId = threadId,
-                body = previewBody
-            )
+            if (!isMuted) {
+                val previewBody = savedText.ifBlank {
+                    summarizeAttachmentTypes(parsed.parts.map { AttachmentResolver.classifyMime(it.contentType, it.fileName) })
+                }
+                val senderTitle = resolveSenderName(context, sender)
+                    ?: ContactsDataSource.formatDisplayNumber(sender)
+
+                SmsNotificationHelper.showIncomingSmsNotification(
+                    context = context,
+                    senderTitle = senderTitle,
+                    address = sender,
+                    threadId = threadId,
+                    body = previewBody
+                )
+            }
             SmsSyncBus.notifyChanged(delayMs = 0L)
         } finally {
             pduFile?.delete()

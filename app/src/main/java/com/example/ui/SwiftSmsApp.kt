@@ -45,6 +45,7 @@ import com.example.R
 import com.example.di.AppContainer
 import com.example.platform.sms.DefaultSmsHelper
 import com.example.ui.components.EmptyStateView
+import com.example.ui.screens.archived.ArchivedConversationsScreen
 import com.example.ui.screens.chat.ChatScreen
 import com.example.ui.screens.chat.ChatViewModel
 import com.example.ui.screens.inbox.InboxScreen
@@ -65,6 +66,7 @@ data class DeepLinkTarget(
 
 private object Routes {
     const val INBOX = "inbox"
+    const val ARCHIVED = "archived"
     const val SEARCH = "search"
     const val NEW_MESSAGE = "new_message"
     const val CHAT = "chat?threadId={threadId}&address={address}&draft={draft}&highlight={highlight}"
@@ -93,6 +95,12 @@ private sealed interface TabletDetailPane {
     ) : TabletDetailPane
 }
 
+private enum class TabletListPane {
+    INBOX,
+    SEARCH,
+    ARCHIVED
+}
+
 @Composable
 fun SwiftSmsApp(
     appContainer: AppContainer,
@@ -113,8 +121,6 @@ fun SwiftSmsApp(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf(SettingsTab.GENERAL) }
 
-    // Request only core SMS permissions (+ notifications on Android 13+) upfront;
-    // Contacts and Dual-SIM permissions are requested only when needed.
     val coreSmsPermissions = remember {
         buildList {
             add(Manifest.permission.READ_SMS)
@@ -183,7 +189,7 @@ fun SwiftSmsApp(
 
             if (isExpandedLayout) {
                 var detailPane by remember { mutableStateOf<TabletDetailPane>(TabletDetailPane.None) }
-                var showTabletSearch by remember { mutableStateOf(false) }
+                var listPane by remember { mutableStateOf(TabletListPane.INBOX) }
 
                 LaunchedEffect(deepLinkTarget) {
                     if (deepLinkTarget != null) {
@@ -201,107 +207,169 @@ fun SwiftSmsApp(
                     }
                 }
 
-                if (detailPane !is TabletDetailPane.None || showTabletSearch) {
+                if (detailPane !is TabletDetailPane.None || listPane != TabletListPane.INBOX) {
                     BackHandler {
                         if (detailPane !is TabletDetailPane.None) {
                             detailPane = TabletDetailPane.None
                         } else {
-                            showTabletSearch = false
+                            inboxViewModel.clearSelection()
+                            listPane = TabletListPane.INBOX
                         }
                     }
                 }
 
                 Row(modifier = Modifier.fillMaxSize()) {
-                    if (showTabletSearch) {
-                        val searchViewModel: SmartSearchViewModel = viewModel(
-                            factory = SmartSearchViewModel.Factory(
-                                smsRepository = appContainer.smsRepository,
-                                preferencesRepository = appContainer.userPreferencesRepository
+                    when (listPane) {
+                        TabletListPane.SEARCH -> {
+                            val searchViewModel: SmartSearchViewModel = viewModel(
+                                factory = SmartSearchViewModel.Factory(
+                                    smsRepository = appContainer.smsRepository,
+                                    preferencesRepository = appContainer.userPreferencesRepository
+                                )
                             )
-                        )
-                        val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                            val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
 
-                        SmartSearchScreen(
-                            uiState = searchState,
-                            showBackButton = true,
-                            onBackClick = { showTabletSearch = false },
-                            onQueryChanged = searchViewModel::onQueryChanged,
-                            onProtocolFilterSelected = searchViewModel::onProtocolFilterSelected,
-                            onAttachmentFilterSelected = searchViewModel::onAttachmentFilterSelected,
-                            onDateFilterSelected = searchViewModel::onDateFilterSelected,
-                            onCustomDateRangeSelected = searchViewModel::onCustomDateRangeSelected,
-                            onResetFilters = searchViewModel::resetFilters,
-                            onClearAll = searchViewModel::clearAll,
-                            onCommitHistory = searchViewModel::commitCurrentQueryToHistory,
-                            onApplyRecentSearch = searchViewModel::applyRecentSearch,
-                            onRemoveRecentSearch = searchViewModel::removeRecentSearch,
-                            onClearSearchHistory = searchViewModel::clearSearchHistory,
-                            onResultClick = { res ->
-                                val tid = if (res.threadId > 0L) {
-                                    res.threadId
-                                } else {
-                                    searchViewModel.resolveThreadIdForAddress(res.address)
-                                }
-                                detailPane = TabletDetailPane.Chat(
-                                    threadId = tid,
-                                    address = res.address,
-                                    highlightMessageKey = res.highlightKey
-                                )
-                            },
-                            onContactClick = { contact ->
-                                val tid = searchViewModel.resolveThreadIdForAddress(contact.phoneNumber)
-                                detailPane = TabletDetailPane.Chat(
-                                    threadId = tid,
-                                    address = contact.phoneNumber
-                                )
-                            },
-                            modifier = Modifier
-                                .width(400.dp)
-                                .fillMaxHeight()
-                        )
-                    } else {
-                        InboxScreen(
-                            uiState = inboxState,
-                            selectedThreadId = (detailPane as? TabletDetailPane.Chat)?.threadId,
-                            onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
-                            onFilterSelected = inboxViewModel::onFilterSelected,
-                            onConversationClick = { conv ->
-                                detailPane = TabletDetailPane.Chat(
-                                    threadId = conv.threadId,
-                                    address = conv.address
-                                )
-                            },
-                            onContactClick = { contact ->
-                                val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
-                                detailPane = TabletDetailPane.Chat(
-                                    threadId = tid,
-                                    address = contact.phoneNumber
-                                )
-                            },
-                            onNewMessageClick = {
-                                detailPane = TabletDetailPane.NewMessage
-                            },
-                            onMarkThreadRead = inboxViewModel::markThreadAsRead,
-                            onDeleteThread = { tid ->
-                                inboxViewModel.deleteThread(tid)
-                                if ((detailPane as? TabletDetailPane.Chat)?.threadId == tid) {
-                                    detailPane = TabletDetailPane.None
-                                }
-                            },
-                            onDismissSyncError = inboxViewModel::dismissSyncError,
-                            onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
-                            onOpenAppSettings = openAppSettings,
-                            onRequestDefaultSms = requestDefaultSms,
-                            onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
-                            onOpenSettingsSheet = {
-                                settingsInitialTab = SettingsTab.GENERAL
-                                showSettingsSheet = true
-                            },
-                            onOpenSmartSearch = { showTabletSearch = true },
-                            modifier = Modifier
-                                .width(380.dp)
-                                .fillMaxHeight()
-                        )
+                            SmartSearchScreen(
+                                uiState = searchState,
+                                showBackButton = true,
+                                onBackClick = { listPane = TabletListPane.INBOX },
+                                onQueryChanged = searchViewModel::onQueryChanged,
+                                onProtocolFilterSelected = searchViewModel::onProtocolFilterSelected,
+                                onAttachmentFilterSelected = searchViewModel::onAttachmentFilterSelected,
+                                onDateFilterSelected = searchViewModel::onDateFilterSelected,
+                                onCustomDateRangeSelected = searchViewModel::onCustomDateRangeSelected,
+                                onResetFilters = searchViewModel::resetFilters,
+                                onClearAll = searchViewModel::clearAll,
+                                onCommitHistory = searchViewModel::commitCurrentQueryToHistory,
+                                onApplyRecentSearch = searchViewModel::applyRecentSearch,
+                                onRemoveRecentSearch = searchViewModel::removeRecentSearch,
+                                onClearSearchHistory = searchViewModel::clearSearchHistory,
+                                onResultClick = { res ->
+                                    val tid = if (res.threadId > 0L) {
+                                        res.threadId
+                                    } else {
+                                        searchViewModel.resolveThreadIdForAddress(res.address)
+                                    }
+                                    detailPane = TabletDetailPane.Chat(
+                                        threadId = tid,
+                                        address = res.address,
+                                        highlightMessageKey = res.highlightKey
+                                    )
+                                },
+                                onContactClick = { contact ->
+                                    val tid = searchViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                    detailPane = TabletDetailPane.Chat(
+                                        threadId = tid,
+                                        address = contact.phoneNumber
+                                    )
+                                },
+                                modifier = Modifier
+                                    .width(400.dp)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        TabletListPane.ARCHIVED -> {
+                            ArchivedConversationsScreen(
+                                uiState = inboxState,
+                                events = inboxViewModel.events,
+                                showBackButton = true,
+                                onBackClick = {
+                                    inboxViewModel.clearSelection()
+                                    listPane = TabletListPane.INBOX
+                                },
+                                onConversationClick = { conv ->
+                                    detailPane = TabletDetailPane.Chat(
+                                        threadId = conv.threadId,
+                                        address = conv.address
+                                    )
+                                },
+                                onToggleSelect = inboxViewModel::toggleSelection,
+                                onSelectAllArchived = inboxViewModel::selectAllArchived,
+                                onClearSelection = inboxViewModel::clearSelection,
+                                onRestoreConversations = inboxViewModel::restoreConversations,
+                                onMarkConversationsRead = inboxViewModel::markConversationsAsRead,
+                                onMarkConversationsUnread = inboxViewModel::markConversationsAsUnread,
+                                onMuteConversations = inboxViewModel::muteConversations,
+                                onUnmuteConversations = inboxViewModel::unmuteConversations,
+                                onDeleteConversations = { targets ->
+                                    inboxViewModel.deleteConversations(targets) { deletedIds ->
+                                        val activeTid = (detailPane as? TabletDetailPane.Chat)?.threadId
+                                        if (activeTid != null && activeTid in deletedIds) {
+                                            detailPane = TabletDetailPane.None
+                                        }
+                                    }
+                                },
+                                onRequestDefaultSms = requestDefaultSms,
+                                modifier = Modifier
+                                    .width(380.dp)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        TabletListPane.INBOX -> {
+                            InboxScreen(
+                                uiState = inboxState,
+                                events = inboxViewModel.events,
+                                selectedThreadId = (detailPane as? TabletDetailPane.Chat)?.threadId,
+                                onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
+                                onFilterSelected = inboxViewModel::onFilterSelected,
+                                onConversationClick = { conv ->
+                                    detailPane = TabletDetailPane.Chat(
+                                        threadId = conv.threadId,
+                                        address = conv.address
+                                    )
+                                },
+                                onContactClick = { contact ->
+                                    val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                    detailPane = TabletDetailPane.Chat(
+                                        threadId = tid,
+                                        address = contact.phoneNumber
+                                    )
+                                },
+                                onNewMessageClick = {
+                                    detailPane = TabletDetailPane.NewMessage
+                                },
+                                onToggleSelect = inboxViewModel::toggleSelection,
+                                onSelectAllVisible = inboxViewModel::selectAllVisibleInbox,
+                                onClearSelection = inboxViewModel::clearSelection,
+                                onTogglePin = inboxViewModel::togglePin,
+                                onBulkPin = inboxViewModel::pinConversations,
+                                onArchiveConversations = inboxViewModel::archiveConversations,
+                                onMarkConversationsRead = inboxViewModel::markConversationsAsRead,
+                                onMarkConversationsUnread = inboxViewModel::markConversationsAsUnread,
+                                onMuteConversations = inboxViewModel::muteConversations,
+                                onUnmuteConversations = inboxViewModel::unmuteConversations,
+                                onDeleteConversations = { targets ->
+                                    inboxViewModel.deleteConversations(targets) { deletedIds ->
+                                        val activeTid = (detailPane as? TabletDetailPane.Chat)?.threadId
+                                        if (activeTid != null && activeTid in deletedIds) {
+                                            detailPane = TabletDetailPane.None
+                                        }
+                                    }
+                                },
+                                onOpenArchived = {
+                                    inboxViewModel.clearSelection()
+                                    listPane = TabletListPane.ARCHIVED
+                                },
+                                onDismissSyncError = inboxViewModel::dismissSyncError,
+                                onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
+                                onOpenAppSettings = openAppSettings,
+                                onRequestDefaultSms = requestDefaultSms,
+                                onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                                onOpenSettingsSheet = {
+                                    settingsInitialTab = SettingsTab.GENERAL
+                                    showSettingsSheet = true
+                                },
+                                onOpenSmartSearch = {
+                                    inboxViewModel.clearSelection()
+                                    listPane = TabletListPane.SEARCH
+                                },
+                                modifier = Modifier
+                                    .width(380.dp)
+                                    .fillMaxHeight()
+                            )
+                        }
                     }
 
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -377,6 +445,16 @@ fun SwiftSmsApp(
                                             detailPane = TabletDetailPane.None
                                         }
                                     },
+                                    onRequestDefaultSms = requestDefaultSms,
+                                    onTogglePin = chatViewModel::togglePin,
+                                    onToggleArchive = chatViewModel::toggleArchive,
+                                    onMuteConversation = chatViewModel::muteConversation,
+                                    onUnmuteConversation = chatViewModel::unmuteConversation,
+                                    onMarkAsUnread = {
+                                        chatViewModel.markAsUnread {
+                                            detailPane = TabletDetailPane.None
+                                        }
+                                    },
                                     onOpenThemeSettings = {
                                         settingsInitialTab = SettingsTab.THEME_GALLERY
                                         showSettingsSheet = true
@@ -445,6 +523,7 @@ fun SwiftSmsApp(
                     composable(Routes.INBOX) {
                         InboxScreen(
                             uiState = inboxState,
+                            events = inboxViewModel.events,
                             selectedThreadId = null,
                             onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
                             onFilterSelected = inboxViewModel::onFilterSelected,
@@ -462,8 +541,23 @@ fun SwiftSmsApp(
                             onNewMessageClick = {
                                 navController.navigate(Routes.NEW_MESSAGE)
                             },
-                            onMarkThreadRead = inboxViewModel::markThreadAsRead,
-                            onDeleteThread = inboxViewModel::deleteThread,
+                            onToggleSelect = inboxViewModel::toggleSelection,
+                            onSelectAllVisible = inboxViewModel::selectAllVisibleInbox,
+                            onClearSelection = inboxViewModel::clearSelection,
+                            onTogglePin = inboxViewModel::togglePin,
+                            onBulkPin = inboxViewModel::pinConversations,
+                            onArchiveConversations = inboxViewModel::archiveConversations,
+                            onMarkConversationsRead = inboxViewModel::markConversationsAsRead,
+                            onMarkConversationsUnread = inboxViewModel::markConversationsAsUnread,
+                            onMuteConversations = inboxViewModel::muteConversations,
+                            onUnmuteConversations = inboxViewModel::unmuteConversations,
+                            onDeleteConversations = { targets ->
+                                inboxViewModel.deleteConversations(targets)
+                            },
+                            onOpenArchived = {
+                                inboxViewModel.clearSelection()
+                                navController.navigate(Routes.ARCHIVED)
+                            },
                             onDismissSyncError = inboxViewModel::dismissSyncError,
                             onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
                             onOpenAppSettings = openAppSettings,
@@ -474,8 +568,38 @@ fun SwiftSmsApp(
                                 showSettingsSheet = true
                             },
                             onOpenSmartSearch = {
+                                inboxViewModel.clearSelection()
                                 navController.navigate(Routes.SEARCH)
                             }
+                        )
+                    }
+
+                    composable(Routes.ARCHIVED) {
+                        ArchivedConversationsScreen(
+                            uiState = inboxState,
+                            events = inboxViewModel.events,
+                            showBackButton = true,
+                            onBackClick = {
+                                inboxViewModel.clearSelection()
+                                navController.popBackStack()
+                            },
+                            onConversationClick = { conv ->
+                                navController.navigate(
+                                    Routes.chatRoute(conv.threadId, conv.address)
+                                )
+                            },
+                            onToggleSelect = inboxViewModel::toggleSelection,
+                            onSelectAllArchived = inboxViewModel::selectAllArchived,
+                            onClearSelection = inboxViewModel::clearSelection,
+                            onRestoreConversations = inboxViewModel::restoreConversations,
+                            onMarkConversationsRead = inboxViewModel::markConversationsAsRead,
+                            onMarkConversationsUnread = inboxViewModel::markConversationsAsUnread,
+                            onMuteConversations = inboxViewModel::muteConversations,
+                            onUnmuteConversations = inboxViewModel::unmuteConversations,
+                            onDeleteConversations = { targets ->
+                                inboxViewModel.deleteConversations(targets)
+                            },
+                            onRequestDefaultSms = requestDefaultSms
                         )
                     }
 
@@ -601,6 +725,16 @@ fun SwiftSmsApp(
                             onDeleteMessage = chatViewModel::deleteMessage,
                             onDeleteConversation = {
                                 chatViewModel.deleteConversation {
+                                    navController.popBackStack()
+                                }
+                            },
+                            onRequestDefaultSms = requestDefaultSms,
+                            onTogglePin = chatViewModel::togglePin,
+                            onToggleArchive = chatViewModel::toggleArchive,
+                            onMuteConversation = chatViewModel::muteConversation,
+                            onUnmuteConversation = chatViewModel::unmuteConversation,
+                            onMarkAsUnread = {
+                                chatViewModel.markAsUnread {
                                     navController.popBackStack()
                                 }
                             },

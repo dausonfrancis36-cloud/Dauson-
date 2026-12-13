@@ -11,11 +11,15 @@ import com.example.data.sms.SmsRepository
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
+import com.example.domain.model.ConversationKeyHelper
+import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageType
 import com.example.domain.model.MmsCompatibility
+import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
+import com.example.domain.conversation.ConversationStateManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,13 +44,20 @@ data class ChatUiState(
     val hasSendPermission: Boolean = false,
     val cellularStatus: CellularStatus = CellularStatus(CellularReadiness.READY),
     val selectedSimId: Int? = null,
-    val validationError: String? = null
+    val validationError: String? = null,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isMuted: Boolean = false,
+    val mutedUntilMillis: Long? = null
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress.ifBlank { address }
 
     val availableSims: List<SimCardInfo>
         get() = cellularStatus.activeSims
+
+    val conversationKey: String
+        get() = ConversationKeyHelper.keyFor(address, threadId)
 }
 
 class ChatViewModel(
@@ -66,10 +77,13 @@ class ChatViewModel(
     val events = _events.asSharedFlow()
 
     private val draftKey = ContactsDataSource.normalizePhoneKey(address).ifBlank { address }
+    private val conversationKey = ConversationKeyHelper.keyFor(address, initialThreadId)
 
     init {
         viewModelScope.launch {
             smsRepository.refreshCellularStatus()
+            // Clear any manual "mark as unread" badge when the user opens the chat
+            preferencesRepository.setManualUnread(listOf(conversationKey), unread = false)
             if (initialDraft.isNullOrBlank()) {
                 val savedDraft = preferencesRepository.observeDraft(draftKey).first()
                 if (savedDraft.isNotEmpty() && _inputText.value.isEmpty()) {
@@ -101,7 +115,8 @@ class ChatViewModel(
         _pendingAttachments,
         _isSending,
         _selectedSimId,
-        _validationError
+        _validationError,
+        preferencesRepository.conversationManagement
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<SmsMessage>
@@ -113,15 +128,20 @@ class ChatViewModel(
         val sending = values[6] as Boolean
         val selectedSim = values[7] as Int?
         val validationError = values[8] as String?
+        val mgmtPrefs = values[9] as ConversationManagementPrefs
 
         val contact = smsRepository.resolveContactForAddress(address)
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
+        val resolvedKey = ConversationKeyHelper.keyFor(address, resolvedThreadId)
         val activeSims = cellular.activeSims
         val effectiveSimId = when {
             activeSims.isEmpty() -> null
             selectedSim != null && activeSims.any { it.subscriptionId == selectedSim } -> selectedSim
             else -> activeSims.first().subscriptionId
         }
+        val now = System.currentTimeMillis()
+        val muteExpiry = mgmtPrefs.mutedUntilByKey[resolvedKey]
+        val isMuted = ConversationStateManager.isMutedAt(mgmtPrefs, resolvedKey, now)
 
         ChatUiState(
             threadId = resolvedThreadId,
@@ -137,7 +157,11 @@ class ChatViewModel(
             hasSendPermission = perms.hasSendSms,
             cellularStatus = cellular,
             selectedSimId = effectiveSimId,
-            validationError = validationError
+            validationError = validationError,
+            isPinned = resolvedKey in mgmtPrefs.pinnedKeys,
+            isArchived = resolvedKey in mgmtPrefs.archivedKeys,
+            isMuted = isMuted,
+            mutedUntilMillis = if (isMuted) muteExpiry else null
         )
     }.stateIn(
         scope = viewModelScope,
@@ -297,14 +321,61 @@ class ChatViewModel(
         }
     }
 
+    fun togglePin() {
+        val current = uiState.value
+        val nextPinned = !current.isPinned
+        viewModelScope.launch {
+            preferencesRepository.setPinned(listOf(current.conversationKey), nextPinned)
+            _events.tryEmit(if (nextPinned) "Conversation pinned" else "Conversation unpinned")
+        }
+    }
+
+    fun toggleArchive() {
+        val current = uiState.value
+        val nextArchived = !current.isArchived
+        viewModelScope.launch {
+            preferencesRepository.setArchived(listOf(current.conversationKey), nextArchived)
+            _events.tryEmit(
+                if (nextArchived) "Conversation archived" else "Restored to inbox"
+            )
+        }
+    }
+
+    fun muteConversation(option: MuteDurationOption) {
+        val current = uiState.value
+        val until = ConversationStateManager.computeMuteUntilTimestamp(option)
+        viewModelScope.launch {
+            preferencesRepository.muteConversations(listOf(current.conversationKey), until)
+            _events.tryEmit("Notifications muted (${option.label})")
+        }
+    }
+
+    fun unmuteConversation() {
+        val current = uiState.value
+        viewModelScope.launch {
+            preferencesRepository.unmuteConversations(listOf(current.conversationKey))
+            _events.tryEmit("Notifications unmuted")
+        }
+    }
+
+    fun markAsUnread(onMarked: () -> Unit) {
+        val key = uiState.value.conversationKey
+        viewModelScope.launch {
+            preferencesRepository.setManualUnread(listOf(key), unread = true)
+            onMarked()
+        }
+    }
+
     fun deleteConversation(onDeleted: () -> Unit) {
         viewModelScope.launch {
-            val tid = uiState.value.threadId
+            val state = uiState.value
+            val tid = state.threadId
             val ok = smsRepository.deleteThread(tid)
             if (ok) {
+                preferencesRepository.cleanupConversationPrefs(listOf(state.conversationKey))
                 onDeleted()
             } else {
-                _events.tryEmit("Set Dauson SMS as default app to delete conversations")
+                _events.tryEmit("Set Dauson SMS as default app to delete stored conversations")
             }
         }
     }

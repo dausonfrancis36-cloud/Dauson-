@@ -8,11 +8,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.conversation.ConversationStateManager
 import com.example.domain.model.AppThemePreset
 import com.example.domain.model.BubbleStyle
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ChatBackgroundStyle
 import com.example.domain.model.ChatFontSizeOption
+import com.example.domain.model.ConversationKeyHelper
+import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.IncomingColorOption
 import com.example.domain.model.MessageSpacingOption
 import com.example.domain.model.OutgoingColorOption
@@ -38,6 +41,7 @@ class UserPreferencesRepository(private val context: Context) {
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
         val DEFAULT_SMS_BANNER_DISMISSED = booleanPreferencesKey("default_sms_banner_dismissed")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
+        val CONVERSATION_MANAGEMENT_JSON = stringPreferencesKey("conversation_management_json")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
     }
 
@@ -70,6 +74,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     val recentSearches: Flow<List<String>> = context.swiftSmsDataStore.data.map { prefs ->
         decodeHistoryList(prefs[Keys.RECENT_SEARCHES_JSON])
+    }
+
+    val conversationManagement: Flow<ConversationManagementPrefs> = context.swiftSmsDataStore.data.map { prefs ->
+        decodeConversationManagement(prefs[Keys.CONVERSATION_MANAGEMENT_JSON])
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -126,6 +134,135 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setPinned(keys: Collection<String>, pinned: Boolean) {
+        if (keys.isEmpty()) return
+        editConversationManagement { current ->
+            val updatedPins = if (pinned) {
+                current.pinnedKeys + keys
+            } else {
+                current.pinnedKeys - keys.toSet()
+            }
+            // Pinning an archived conversation restores it cleanly to active inbox
+            val updatedArchives = if (pinned) {
+                current.archivedKeys - keys.toSet()
+            } else {
+                current.archivedKeys
+            }
+            current.copy(pinnedKeys = updatedPins, archivedKeys = updatedArchives)
+        }
+    }
+
+    suspend fun setArchived(keys: Collection<String>, archived: Boolean) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        editConversationManagement { current ->
+            val updatedArchives = if (archived) {
+                current.archivedKeys + keySet
+            } else {
+                current.archivedKeys - keySet
+            }
+            // Archiving removes pin so archived threads don't jump back as pinned until explicitly re-pinned
+            val updatedPins = if (archived) {
+                current.pinnedKeys - keySet
+            } else {
+                current.pinnedKeys
+            }
+            current.copy(pinnedKeys = updatedPins, archivedKeys = updatedArchives)
+        }
+    }
+
+    suspend fun setManualUnread(keys: Collection<String>, unread: Boolean) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        editConversationManagement { current ->
+            val updated = if (unread) {
+                current.manualUnreadKeys + keySet
+            } else {
+                current.manualUnreadKeys - keySet
+            }
+            current.copy(manualUnreadKeys = updated)
+        }
+    }
+
+    suspend fun muteConversations(keys: Collection<String>, mutedUntilMillis: Long) {
+        if (keys.isEmpty()) return
+        editConversationManagement { current ->
+            val updatedMutes = current.mutedUntilByKey.toMutableMap()
+            keys.forEach { key -> updatedMutes[key] = mutedUntilMillis }
+            current.copy(mutedUntilByKey = updatedMutes)
+        }
+    }
+
+    suspend fun unmuteConversations(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        editConversationManagement { current ->
+            val updatedMutes = current.mutedUntilByKey.toMutableMap()
+            keys.forEach { key -> updatedMutes.remove(key) }
+            current.copy(mutedUntilByKey = updatedMutes)
+        }
+    }
+
+    suspend fun cleanupConversationPrefs(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        editConversationManagement { current ->
+            current.copy(
+                pinnedKeys = current.pinnedKeys - keySet,
+                archivedKeys = current.archivedKeys - keySet,
+                manualUnreadKeys = current.manualUnreadKeys - keySet,
+                mutedUntilByKey = current.mutedUntilByKey - keySet
+            )
+        }
+    }
+
+    /**
+     * Handles incoming SMS/MMS arrival policy:
+     * 1. Automatically unarchives the thread so incoming replies are never missed.
+     * 2. Clears redundant manual-unread marker now that a real unread message arrived.
+     * 3. Prunes any expired mute timestamps and returns whether notifications should be muted.
+     */
+    suspend fun onIncomingMessageForConversation(address: String, threadId: Long): Boolean {
+        val key = ConversationKeyHelper.keyFor(address, threadId)
+        val now = System.currentTimeMillis()
+        var isMutedNow = false
+        editConversationManagement { current ->
+            val activeMutes = current.mutedUntilByKey.filterValues { until ->
+                until == ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS || until > now
+            }
+            val updated = current.copy(
+                archivedKeys = current.archivedKeys - key,
+                manualUnreadKeys = current.manualUnreadKeys - key,
+                mutedUntilByKey = activeMutes
+            )
+            isMutedNow = ConversationStateManager.isMutedAt(updated, key, now)
+            updated
+        }
+        return isMutedNow
+    }
+
+    private suspend fun editConversationManagement(
+        transform: (ConversationManagementPrefs) -> ConversationManagementPrefs
+    ) {
+        val now = System.currentTimeMillis()
+        context.swiftSmsDataStore.edit { prefs ->
+            val current = decodeConversationManagement(prefs[Keys.CONVERSATION_MANAGEMENT_JSON])
+            val transformed = transform(current)
+            val prunedMutes = transformed.mutedUntilByKey.filterValues { until ->
+                until == ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS || until > now
+            }
+            val cleaned = transformed.copy(mutedUntilByKey = prunedMutes)
+            if (cleaned.pinnedKeys.isEmpty() &&
+                cleaned.archivedKeys.isEmpty() &&
+                cleaned.manualUnreadKeys.isEmpty() &&
+                cleaned.mutedUntilByKey.isEmpty()
+            ) {
+                prefs.remove(Keys.CONVERSATION_MANAGEMENT_JSON)
+            } else {
+                prefs[Keys.CONVERSATION_MANAGEMENT_JSON] = encodeConversationManagement(cleaned)
+            }
+        }
+    }
+
     fun observeDraft(addressKey: String): Flow<String> = context.swiftSmsDataStore.data.map { prefs ->
         prefs[Keys.draftKey(sanitizeKey(addressKey))] ?: ""
     }
@@ -137,6 +274,57 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs.remove(key)
             } else {
                 prefs[key] = text
+            }
+        }
+    }
+
+    private fun decodeConversationManagement(raw: String?): ConversationManagementPrefs {
+        if (raw.isNullOrBlank()) return ConversationManagementPrefs()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            val pinned = decodeStringSet(obj.optJSONArray("pinned"))
+            val archived = decodeStringSet(obj.optJSONArray("archived"))
+            val manualUnread = decodeStringSet(obj.optJSONArray("manual_unread"))
+            val mutesObj = obj.optJSONObject("muted_until")
+            val mutedUntil = buildMap {
+                if (mutesObj != null) {
+                    val keysIter = mutesObj.keys()
+                    while (keysIter.hasNext()) {
+                        val k = keysIter.next()
+                        val v = mutesObj.optLong(k, 0L)
+                        if (k.isNotBlank() && v > 0L) {
+                            put(k, v)
+                        }
+                    }
+                }
+            }
+            ConversationManagementPrefs(
+                pinnedKeys = pinned,
+                archivedKeys = archived,
+                manualUnreadKeys = manualUnread,
+                mutedUntilByKey = mutedUntil
+            )
+        }.getOrDefault(ConversationManagementPrefs())
+    }
+
+    private fun encodeConversationManagement(prefs: ConversationManagementPrefs): String {
+        val obj = org.json.JSONObject()
+        obj.put("pinned", org.json.JSONArray(prefs.pinnedKeys.toList()))
+        obj.put("archived", org.json.JSONArray(prefs.archivedKeys.toList()))
+        obj.put("manual_unread", org.json.JSONArray(prefs.manualUnreadKeys.toList()))
+        val mutesObj = org.json.JSONObject()
+        prefs.mutedUntilByKey.forEach { (key, until) ->
+            mutesObj.put(key, until)
+        }
+        obj.put("muted_until", mutesObj)
+        return obj.toString()
+    }
+
+    private fun decodeStringSet(array: org.json.JSONArray?): Set<String> {
+        if (array == null) return emptySet()
+        return buildSet {
+            for (i in 0 until array.length()) {
+                array.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
             }
         }
     }

@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,16 +17,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,35 +56,65 @@ import com.example.ui.util.TimestampFormatter
 @Composable
 fun ConversationListItem(
     conversation: Conversation,
-    isSelected: Boolean,
+    isActiveThread: Boolean = false,
+    selectionMode: Boolean = false,
+    isMultiSelected: Boolean = false,
+    isArchiveScreen: Boolean = false,
     isDefaultSmsApp: Boolean,
     onClick: () -> Unit,
+    onToggleSelect: () -> Unit = {},
+    onTogglePin: () -> Unit = {},
+    onToggleArchive: () -> Unit = {},
     onMarkRead: () -> Unit,
+    onMarkUnread: () -> Unit = {},
+    onMute: () -> Unit = {},
+    onUnmute: () -> Unit = {},
     onDelete: () -> Unit,
     onCopyNumber: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasUnread = conversation.unreadCount > 0
+    val hasUnread = conversation.hasUnread
     val swiftColors = LocalSwiftSmsColors.current
     var showMenu by remember { mutableStateOf(false) }
 
     val containerColor = when {
-        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        hasUnread -> MaterialTheme.colorScheme.surfaceContainerLow
+        isMultiSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        isActiveThread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        conversation.isPinned -> MaterialTheme.colorScheme.surfaceContainer
         else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    val borderStroke = when {
+        isMultiSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        conversation.isPinned && !isArchiveScreen ->
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+        else -> null
     }
 
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
             color = containerColor,
             shape = RoundedCornerShape(20.dp),
-            tonalElevation = if (hasUnread || isSelected) 1.dp else 0.dp,
+            border = borderStroke,
+            tonalElevation = if (hasUnread || isActiveThread || isMultiSelected) 1.dp else 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = { showMenu = true }
+                    onClick = {
+                        if (selectionMode) {
+                            onToggleSelect()
+                        } else {
+                            onClick()
+                        }
+                    },
+                    onLongClick = {
+                        if (selectionMode) {
+                            onToggleSelect()
+                        } else {
+                            showMenu = true
+                        }
+                    }
                 )
                 .testTag("conversation_item_${conversation.threadId}")
         ) {
@@ -83,24 +124,46 @@ fun ConversationListItem(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    AvatarBadge(
-                        displayName = conversation.displayTitle,
-                        phoneNumber = conversation.formattedAddress,
-                        photoUri = conversation.contactPhotoUri,
-                        size = 52.dp
-                    )
-                    if (hasUnread) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .padding(2.dp)
-                                .clip(CircleShape)
-                                .background(swiftColors.unreadAccent)
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .clickable { onToggleSelect() }
+                ) {
+                    if (isMultiSelected) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape,
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        AvatarBadge(
+                            displayName = conversation.displayTitle,
+                            phoneNumber = conversation.formattedAddress,
+                            photoUri = conversation.contactPhotoUri,
+                            size = 52.dp
                         )
+                        if (hasUnread) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(13.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                                    .background(swiftColors.unreadAccent)
+                            )
+                        }
                     }
                 }
 
@@ -123,22 +186,42 @@ fun ConversationListItem(
                             modifier = Modifier.weight(1f)
                         )
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                        Text(
-                            text = TimestampFormatter.formatConversationTime(conversation.latestTimestamp),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (hasUnread) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (conversation.isPinned && !isArchiveScreen) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
-                        )
+                            if (conversation.isMuted) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsOff,
+                                    contentDescription = "Muted",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = TimestampFormatter.formatConversationTime(conversation.latestTimestamp),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (hasUnread) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
                     }
 
-                    // Always show phone number clearly underneath contact name (or thread count if unnamed)
                     if (!conversation.contactName.isNullOrBlank() &&
                         conversation.contactName != conversation.formattedAddress
                     ) {
@@ -185,7 +268,11 @@ fun ConversationListItem(
                                 shape = CircleShape
                             ) {
                                 Text(
-                                    text = if (conversation.unreadCount > 99) "99+" else conversation.unreadCount.toString(),
+                                    text = when {
+                                        conversation.unreadCount > 99 -> "99+"
+                                        conversation.unreadCount > 0 -> conversation.unreadCount.toString()
+                                        else -> "New"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -201,6 +288,87 @@ fun ConversationListItem(
             expanded = showMenu,
             onDismissRequest = { showMenu = false }
         ) {
+            if (!isArchiveScreen) {
+                DropdownMenuItem(
+                    text = { Text(if (conversation.isPinned) "Unpin" else "Pin to top") },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.PushPin, contentDescription = null)
+                    },
+                    onClick = {
+                        showMenu = false
+                        onTogglePin()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(if (isArchiveScreen || conversation.isArchived) "Restore to inbox" else "Archive") },
+                leadingIcon = {
+                    Icon(
+                        if (isArchiveScreen || conversation.isArchived) {
+                            Icons.Outlined.Unarchive
+                        } else {
+                            Icons.Outlined.Archive
+                        },
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onToggleArchive()
+                }
+            )
+            if (hasUnread) {
+                if (isDefaultSmsApp || conversation.isMarkedUnread) {
+                    DropdownMenuItem(
+                        text = { Text("Mark as read") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.MarkChatRead, contentDescription = null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            onMarkRead()
+                        }
+                    )
+                }
+            } else {
+                DropdownMenuItem(
+                    text = { Text("Mark as unread") },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.MarkChatUnread, contentDescription = null)
+                    },
+                    onClick = {
+                        showMenu = false
+                        onMarkUnread()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(if (conversation.isMuted) "Unmute notifications" else "Mute notifications") },
+                leadingIcon = {
+                    Icon(
+                        if (conversation.isMuted) {
+                            Icons.Outlined.NotificationsActive
+                        } else {
+                            Icons.Outlined.NotificationsOff
+                        },
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    if (conversation.isMuted) onUnmute() else onMute()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Select multiple") },
+                leadingIcon = {
+                    Icon(Icons.Outlined.CheckBox, contentDescription = null)
+                },
+                onClick = {
+                    showMenu = false
+                    onToggleSelect()
+                }
+            )
             DropdownMenuItem(
                 text = { Text("Copy number") },
                 leadingIcon = {
@@ -211,34 +379,25 @@ fun ConversationListItem(
                     onCopyNumber()
                 }
             )
-            if (isDefaultSmsApp && hasUnread) {
-                DropdownMenuItem(
-                    text = { Text("Mark as read") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.MarkChatRead, contentDescription = null)
-                    },
-                    onClick = {
-                        showMenu = false
-                        onMarkRead()
-                    }
-                )
-            }
-            if (isDefaultSmsApp) {
-                DropdownMenuItem(
-                    text = { Text("Delete conversation") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onDelete()
-                    }
-                )
-            }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "Delete conversation",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onDelete()
+                }
+            )
         }
     }
 }

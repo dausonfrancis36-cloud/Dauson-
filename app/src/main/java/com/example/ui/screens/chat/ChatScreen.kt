@@ -45,10 +45,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SimCard
@@ -89,6 +95,7 @@ import com.example.data.sms.AttachmentResolver
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import com.example.ui.components.AttachmentPreviewStrip
@@ -98,6 +105,7 @@ import com.example.ui.components.ChatAttachmentMenuSheet
 import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.LocationShareDialog
 import com.example.ui.components.MessageBubble
+import com.example.ui.components.MuteConversationDialog
 import com.example.ui.components.chatRoomBackground
 import com.example.ui.components.shareAttachmentViaChooser
 import com.example.ui.theme.LocalChatAppearance
@@ -122,6 +130,12 @@ fun ChatScreen(
     onRetryMessage: (SmsMessage) -> Unit,
     onDeleteMessage: (SmsMessage) -> Unit,
     onDeleteConversation: () -> Unit,
+    onRequestDefaultSms: () -> Unit = {},
+    onTogglePin: () -> Unit = {},
+    onToggleArchive: () -> Unit = {},
+    onMuteConversation: (MuteDurationOption) -> Unit = {},
+    onUnmuteConversation: () -> Unit = {},
+    onMarkAsUnread: () -> Unit = {},
     onOpenThemeSettings: () -> Unit = {},
     onAddAttachment: (MessageAttachment) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -139,6 +153,7 @@ fun ChatScreen(
     val swiftColors = LocalSwiftSmsColors.current
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showMuteDialog by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
     var detectedLocationText by remember { mutableStateOf<String?>(null) }
@@ -326,11 +341,25 @@ fun ChatScreen(
     if (showDeleteConfirm) {
         DeleteConversationDialog(
             conversationTitle = uiState.displayTitle,
+            selectedCount = 1,
+            isDefaultSmsApp = uiState.isDefaultSmsApp,
             onConfirm = {
                 showDeleteConfirm = false
                 onDeleteConversation()
             },
+            onRequestDefaultSms = onRequestDefaultSms,
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    if (showMuteDialog) {
+        MuteConversationDialog(
+            title = uiState.displayTitle,
+            onSelectDuration = { option ->
+                showMuteDialog = false
+                onMuteConversation(option)
+            },
+            onDismiss = { showMuteDialog = false }
         )
     }
 
@@ -413,18 +442,34 @@ fun ChatScreen(
                         Spacer(modifier = Modifier.width(12.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = uiState.displayTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = uiState.displayTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (uiState.isMuted) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Outlined.NotificationsOff,
+                                        contentDescription = "Muted",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                             if (!uiState.contactName.isNullOrBlank() &&
                                 uiState.contactName != uiState.formattedAddress
                             ) {
                                 Text(
-                                    text = uiState.formattedAddress,
+                                    text = if (uiState.isMuted) {
+                                        "${uiState.formattedAddress} · Muted"
+                                    } else {
+                                        uiState.formattedAddress
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -432,7 +477,11 @@ fun ChatScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "SMS · Offline carrier",
+                                    text = if (uiState.isMuted) {
+                                        "SMS · Notifications muted"
+                                    } else {
+                                        "SMS · Offline carrier"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -472,6 +521,60 @@ fun ChatScreen(
                                 onDismissRequest = { showMoreMenu = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text(if (uiState.isPinned) "Unpin conversation" else "Pin conversation") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.PushPin, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onTogglePin()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (uiState.isArchived) "Restore to inbox" else "Archive conversation") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (uiState.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onToggleArchive()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (uiState.isMuted) "Unmute notifications" else "Mute notifications") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (uiState.isMuted) {
+                                                Icons.Outlined.NotificationsActive
+                                            } else {
+                                                Icons.Outlined.NotificationsOff
+                                            },
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        if (uiState.isMuted) {
+                                            onUnmuteConversation()
+                                        } else {
+                                            showMuteDialog = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mark as unread") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.MarkChatUnread, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onMarkAsUnread()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Theme & bubbles") },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Palette, contentDescription = null)
@@ -498,9 +601,14 @@ fun ChatScreen(
                                         }
                                     }
                                 )
-                                if (uiState.isDefaultSmsApp && uiState.threadId > 0L) {
+                                if (uiState.threadId > 0L) {
                                     DropdownMenuItem(
-                                        text = { Text("Delete conversation") },
+                                        text = {
+                                            Text(
+                                                text = "Delete conversation",
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
                                         leadingIcon = {
                                             Icon(
                                                 Icons.Outlined.DeleteOutline,

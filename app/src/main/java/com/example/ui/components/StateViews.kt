@@ -3,12 +3,14 @@ package com.example.ui.components
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,8 +20,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SimCardAlert
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SignalCellularOff
@@ -43,11 +47,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
+import com.example.domain.model.MuteDurationOption
 
 @Composable
 fun EmptyStateView(
@@ -358,39 +364,144 @@ fun CellularWarningBanner(
 @Composable
 fun DeleteConversationDialog(
     conversationTitle: String,
+    selectedCount: Int = 1,
+    isDefaultSmsApp: Boolean = true,
     onConfirm: () -> Unit,
+    onRequestDefaultSms: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val isBulk = selectedCount > 1
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Delete conversation?",
+                text = when {
+                    !isDefaultSmsApp -> "Default SMS app required"
+                    isBulk -> "Delete $selectedCount conversations?"
+                    else -> "Delete conversation?"
+                },
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Text(
-                text = "This will permanently delete all SMS messages in your conversation with $conversationTitle from your device.",
+                text = when {
+                    !isDefaultSmsApp ->
+                        "Android restricts permanent SMS and MMS deletion to your active Default SMS app. Set Dauson SMS as default to delete ${if (isBulk) "these $selectedCount conversations" else "your conversation with $conversationTitle"} from this device."
+                    isBulk ->
+                        "This will permanently delete all SMS and MMS messages in the $selectedCount selected conversations from your device. This cannot be undone."
+                    else ->
+                        "This will permanently delete all SMS and MMS messages in your conversation with $conversationTitle from your device. This cannot be undone."
+                },
                 style = MaterialTheme.typography.bodyMedium
             )
         },
         confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                ),
-                modifier = Modifier.testTag("confirm_delete_conversation")
-            ) {
-                Text("Delete")
+            if (isDefaultSmsApp) {
+                Button(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_conversation")
+                ) {
+                    Text(if (isBulk) "Delete ($selectedCount)" else "Delete")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onRequestDefaultSms()
+                    },
+                    modifier = Modifier.testTag("request_default_sms_for_delete")
+                ) {
+                    Text(stringResource(R.string.set_default))
+                }
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("cancel_delete_conversation")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun MuteConversationDialog(
+    title: String,
+    onSelectDuration: (MuteDurationOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.NotificationsOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "Mute notifications",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Suppress incoming notifications for $title only. Other conversations continue notifying normally.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                MuteDurationOption.entries.forEach { option ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectDuration(option) }
+                            .testTag("mute_option_${option.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_mute_dialog")
             ) {
                 Text("Cancel")
             }

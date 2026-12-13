@@ -7,15 +7,20 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
+import com.example.domain.conversation.ConversationStateManager
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
+import com.example.domain.model.ConversationManagementPrefs
+import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.ThemeMode
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -27,10 +32,13 @@ enum class InboxFilter {
 
 data class InboxUiState(
     val conversations: List<Conversation> = emptyList(),
+    val archivedConversations: List<Conversation> = emptyList(),
+    val archivedCount: Int = 0,
     val matchingContacts: List<ContactInfo> = emptyList(),
     val searchQuery: String = "",
     val filter: InboxFilter = InboxFilter.ALL,
     val totalUnreadCount: Int = 0,
+    val selectedKeys: Set<String> = emptySet(),
     val permissions: PermissionSnapshot = PermissionSnapshot(
         hasReadSms = false,
         hasSendSms = false,
@@ -45,7 +53,10 @@ data class InboxUiState(
     val showDefaultSmsBanner: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences()
-)
+) {
+    val isSelectionMode: Boolean
+        get() = selectedKeys.isNotEmpty()
+}
 
 class InboxViewModel(
     private val smsRepository: SmsRepository,
@@ -54,6 +65,9 @@ class InboxViewModel(
 
     private val _searchQuery = MutableStateFlow("")
     private val _filter = MutableStateFlow(InboxFilter.ALL)
+    private val _selectedKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
 
     val uiState: StateFlow<InboxUiState> = combine(
         smsRepository.conversations,
@@ -64,6 +78,8 @@ class InboxViewModel(
         smsRepository.lastSyncError,
         _searchQuery,
         _filter,
+        _selectedKeys,
+        preferencesRepository.conversationManagement,
         preferencesRepository.isDefaultSmsBannerDismissed,
         preferencesRepository.themeMode,
         preferencesRepository.chatAppearance
@@ -78,17 +94,25 @@ class InboxViewModel(
         val syncError = values[5] as String?
         val query = values[6] as String
         val filter = values[7] as InboxFilter
-        val bannerDismissed = values[8] as Boolean
-        val themeMode = values[9] as ThemeMode
-        val chatAppearance = values[10] as ChatAppearancePreferences
+        @Suppress("UNCHECKED_CAST")
+        val selectedKeys = values[8] as Set<String>
+        val mgmtPrefs = values[9] as ConversationManagementPrefs
+        val bannerDismissed = values[10] as Boolean
+        val themeMode = values[11] as ThemeMode
+        val chatAppearance = values[12] as ChatAppearancePreferences
+
+        val partitioned = ConversationStateManager.applyAndPartition(
+            baseConversations = allConversations,
+            prefs = mgmtPrefs
+        )
 
         val trimmedQuery = query.trim()
         val normalizedQueryDigits = trimmedQuery.filter { it.isDigit() }
 
-        val filteredConversations = allConversations.filter { conv ->
+        val filteredConversations = partitioned.activeInbox.filter { conv ->
             val matchesFilter = when (filter) {
                 InboxFilter.ALL -> true
-                InboxFilter.UNREAD -> conv.unreadCount > 0
+                InboxFilter.UNREAD -> conv.hasUnread
             }
             if (!matchesFilter) return@filter false
             if (trimmedQuery.isBlank()) return@filter true
@@ -120,14 +144,20 @@ class InboxViewModel(
             }.take(15)
         }
 
-        val totalUnread = allConversations.sumOf { it.unreadCount }
+        val validAllKeys = (partitioned.activeInbox + partitioned.archived)
+            .map { it.conversationKey }
+            .toSet()
+        val sanitizedSelection = selectedKeys.intersect(validAllKeys)
 
         InboxUiState(
             conversations = filteredConversations,
+            archivedConversations = partitioned.archived,
+            archivedCount = partitioned.archived.size,
             matchingContacts = matchingContacts,
             searchQuery = query,
             filter = filter,
-            totalUnreadCount = totalUnread,
+            totalUnreadCount = partitioned.totalUnreadCount,
+            selectedKeys = sanitizedSelection,
             permissions = perms,
             cellularStatus = cellular,
             isLoading = loading,
@@ -156,15 +186,172 @@ class InboxViewModel(
         }
     }
 
-    fun markThreadAsRead(threadId: Long) {
-        viewModelScope.launch {
-            smsRepository.markThreadAsRead(threadId)
+    fun toggleSelection(conversationKey: String) {
+        val current = _selectedKeys.value
+        _selectedKeys.value = if (conversationKey in current) {
+            current - conversationKey
+        } else {
+            current + conversationKey
         }
     }
 
-    fun deleteThread(threadId: Long) {
+    fun enterSelection(conversationKey: String) {
+        _selectedKeys.value = _selectedKeys.value + conversationKey
+    }
+
+    fun selectAllVisibleInbox() {
+        _selectedKeys.value = uiState.value.conversations.map { it.conversationKey }.toSet()
+    }
+
+    fun selectAllArchived() {
+        _selectedKeys.value = uiState.value.archivedConversations.map { it.conversationKey }.toSet()
+    }
+
+    fun clearSelection() {
+        _selectedKeys.value = emptySet()
+    }
+
+    fun togglePin(conversation: Conversation) {
+        val nextPinned = !conversation.isPinned
+        pinConversations(setOf(conversation.conversationKey), nextPinned)
+    }
+
+    fun pinConversations(keys: Set<String>, pinned: Boolean) {
+        if (keys.isEmpty()) return
         viewModelScope.launch {
-            smsRepository.deleteThread(threadId)
+            preferencesRepository.setPinned(keys, pinned)
+            clearSelection()
+            val count = keys.size
+            _events.tryEmit(
+                if (pinned) {
+                    if (count == 1) "Conversation pinned" else "Pinned $count conversations"
+                } else {
+                    if (count == 1) "Conversation unpinned" else "Unpinned $count conversations"
+                }
+            )
+        }
+    }
+
+    fun archiveConversations(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            preferencesRepository.setArchived(keys, archived = true)
+            clearSelection()
+            val count = keys.size
+            _events.tryEmit(
+                if (count == 1) "Conversation archived" else "Archived $count conversations"
+            )
+        }
+    }
+
+    fun restoreConversations(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            preferencesRepository.setArchived(keys, archived = false)
+            clearSelection()
+            val count = keys.size
+            _events.tryEmit(
+                if (count == 1) "Restored to inbox" else "Restored $count conversations"
+            )
+        }
+    }
+
+    fun markConversationsAsRead(conversations: List<Conversation>) {
+        if (conversations.isEmpty()) return
+        viewModelScope.launch {
+            val isDefault = uiState.value.permissions.isDefaultSmsApp
+            val keys = conversations.map { it.conversationKey }
+            preferencesRepository.setManualUnread(keys, unread = false)
+
+            var needsDefaultSmsAppForSystem = false
+            conversations.forEach { conv ->
+                if (conv.threadId > 0L && conv.unreadCount > 0) {
+                    if (isDefault) {
+                        smsRepository.markThreadAsRead(conv.threadId)
+                    } else {
+                        needsDefaultSmsAppForSystem = true
+                    }
+                }
+            }
+            clearSelection()
+            _events.tryEmit(
+                if (needsDefaultSmsAppForSystem) {
+                    "Cleared local unread markers. Set Dauson SMS as default to clear carrier unread counts."
+                } else {
+                    if (conversations.size == 1) "Marked as read" else "Marked ${conversations.size} as read"
+                }
+            )
+        }
+    }
+
+    fun markConversationsAsUnread(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            preferencesRepository.setManualUnread(keys, unread = true)
+            clearSelection()
+            val count = keys.size
+            _events.tryEmit(
+                if (count == 1) "Marked as unread" else "Marked $count conversations as unread"
+            )
+        }
+    }
+
+    fun muteConversations(keys: Set<String>, option: MuteDurationOption) {
+        if (keys.isEmpty()) return
+        val until = ConversationStateManager.computeMuteUntilTimestamp(option)
+        viewModelScope.launch {
+            preferencesRepository.muteConversations(keys, until)
+            clearSelection()
+            _events.tryEmit("Notifications muted (${option.label})")
+        }
+    }
+
+    fun unmuteConversations(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            preferencesRepository.unmuteConversations(keys)
+            clearSelection()
+            val count = keys.size
+            _events.tryEmit(
+                if (count == 1) "Notifications unmuted" else "Unmuted $count conversations"
+            )
+        }
+    }
+
+    fun deleteConversations(
+        conversations: List<Conversation>,
+        onDeletedThreadIds: (Set<Long>) -> Unit = {}
+    ) {
+        if (conversations.isEmpty()) return
+        viewModelScope.launch {
+            if (!uiState.value.permissions.isDefaultSmsApp) {
+                _events.tryEmit("Set Dauson SMS as default app to delete stored conversations.")
+                return@launch
+            }
+            var deletedCount = 0
+            val deletedKeys = mutableListOf<String>()
+            val deletedIds = mutableSetOf<Long>()
+            conversations.forEach { conv ->
+                if (conv.threadId > 0L && smsRepository.deleteThread(conv.threadId)) {
+                    deletedCount++
+                    deletedKeys.add(conv.conversationKey)
+                    deletedIds.add(conv.threadId)
+                }
+            }
+            if (deletedKeys.isNotEmpty()) {
+                preferencesRepository.cleanupConversationPrefs(deletedKeys)
+            }
+            clearSelection()
+            if (deletedIds.isNotEmpty()) {
+                onDeletedThreadIds(deletedIds)
+            }
+            _events.tryEmit(
+                when {
+                    deletedCount == 0 -> "No stored conversations were deleted."
+                    deletedCount == 1 -> "Conversation deleted"
+                    else -> "Deleted $deletedCount conversations"
+                }
+            )
         }
     }
 

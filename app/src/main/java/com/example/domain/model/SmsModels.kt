@@ -61,10 +61,21 @@ data class Conversation(
     val isLastOutgoing: Boolean,
     val unreadCount: Int,
     val messageCount: Int,
-    val hasMediaAttachment: Boolean = false
+    val hasMediaAttachment: Boolean = false,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isMuted: Boolean = false,
+    val mutedUntilMillis: Long? = null,
+    val isMarkedUnread: Boolean = false
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress
+
+    val hasUnread: Boolean
+        get() = unreadCount > 0 || isMarkedUnread
+
+    val conversationKey: String
+        get() = ConversationKeyHelper.keyFor(address, threadId)
 }
 
 data class ContactInfo(
