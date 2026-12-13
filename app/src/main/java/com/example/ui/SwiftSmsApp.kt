@@ -52,6 +52,7 @@ import com.example.ui.screens.inbox.InboxViewModel
 import com.example.ui.screens.newmessage.NewMessageScreen
 import com.example.ui.screens.newmessage.NewMessageViewModel
 import com.example.ui.screens.settings.SettingsSheet
+import com.example.ui.screens.settings.SettingsTab
 import com.example.ui.theme.SwiftSmsTheme
 
 data class DeepLinkTarget(
@@ -100,6 +101,7 @@ fun SwiftSmsApp(
     val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableStateOf(SettingsTab.GENERAL) }
 
     // Request only core SMS permissions (+ notifications on Android 13+) upfront;
     // Contacts and Dual-SIM permissions are requested only when needed.
@@ -158,7 +160,10 @@ fun SwiftSmsApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    SwiftSmsTheme(themeMode = inboxState.themeMode) {
+    SwiftSmsTheme(
+        themeMode = inboxState.themeMode,
+        chatAppearance = inboxState.chatAppearance
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -225,7 +230,10 @@ fun SwiftSmsApp(
                         onOpenAppSettings = openAppSettings,
                         onRequestDefaultSms = requestDefaultSms,
                         onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
-                        onOpenSettingsSheet = { showSettingsSheet = true },
+                        onOpenSettingsSheet = {
+                            settingsInitialTab = SettingsTab.GENERAL
+                            showSettingsSheet = true
+                        },
                         modifier = Modifier
                             .width(380.dp)
                             .fillMaxHeight()
@@ -303,6 +311,10 @@ fun SwiftSmsApp(
                                         chatViewModel.deleteConversation {
                                             detailPane = TabletDetailPane.None
                                         }
+                                    },
+                                    onOpenThemeSettings = {
+                                        settingsInitialTab = SettingsTab.THEME_GALLERY
+                                        showSettingsSheet = true
                                     }
                                 )
                             }
@@ -388,7 +400,10 @@ fun SwiftSmsApp(
                             onOpenAppSettings = openAppSettings,
                             onRequestDefaultSms = requestDefaultSms,
                             onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
-                            onOpenSettingsSheet = { showSettingsSheet = true }
+                            onOpenSettingsSheet = {
+                                settingsInitialTab = SettingsTab.GENERAL
+                                showSettingsSheet = true
+                            }
                         )
                     }
 
@@ -463,6 +478,10 @@ fun SwiftSmsApp(
                                 chatViewModel.deleteConversation {
                                     navController.popBackStack()
                                 }
+                            },
+                            onOpenThemeSettings = {
+                                settingsInitialTab = SettingsTab.THEME_GALLERY
+                                showSettingsSheet = true
                             }
                         )
                     }
@@ -472,8 +491,11 @@ fun SwiftSmsApp(
             if (showSettingsSheet) {
                 SettingsSheet(
                     themeMode = inboxState.themeMode,
+                    chatAppearance = inboxState.chatAppearance,
                     permissions = inboxState.permissions,
+                    initialTab = settingsInitialTab,
                     onThemeModeSelected = inboxViewModel::setThemeMode,
+                    onApplyChatAppearance = inboxViewModel::setChatAppearance,
                     onRequestDefaultSms = {
                         showSettingsSheet = false
                         requestDefaultSms()

@@ -3,7 +3,9 @@ package com.example.ui.screens.chat
 import android.content.Intent
 import android.telephony.SmsMessage as AndroidSmsMessage
 import androidx.core.net.toUri
-import androidx.compose.foundation.background
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.DropdownMenu
@@ -60,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -74,6 +78,9 @@ import com.example.ui.components.AvatarBadge
 import com.example.ui.components.CellularWarningBanner
 import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.MessageBubble
+import com.example.ui.components.chatRoomBackground
+import com.example.ui.theme.LocalChatAppearance
+import com.example.ui.theme.LocalSwiftSmsColors
 import com.example.ui.util.ClipboardHelper
 import com.example.ui.util.TimestampFormatter
 import kotlinx.coroutines.flow.Flow
@@ -91,12 +98,15 @@ fun ChatScreen(
     onRetryMessage: (SmsMessage) -> Unit,
     onDeleteMessage: (SmsMessage) -> Unit,
     onDeleteConversation: () -> Unit,
+    onOpenThemeSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val appearance = LocalChatAppearance.current
+    val swiftColors = LocalSwiftSmsColors.current
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -228,6 +238,16 @@ fun ChatScreen(
                                 onDismissRequest = { showMoreMenu = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Theme & bubbles") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Palette, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onOpenThemeSettings()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Copy phone number") },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.ContentCopy, contentDescription = null)
@@ -293,7 +313,13 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.background)
+                .chatRoomBackground(
+                    style = appearance.backgroundStyle,
+                    baseColor = MaterialTheme.colorScheme.background,
+                    glowStart = swiftColors.chatGlowStart,
+                    glowEnd = swiftColors.chatGlowEnd,
+                    dotColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
         ) {
             if (uiState.messages.isEmpty()) {
                 Column(
@@ -398,8 +424,9 @@ private fun DaySeparatorPill(label: String) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(14.dp)
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         ) {
             Text(
                 text = label,
@@ -504,6 +531,14 @@ private fun ChatComposerBar(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (inputText.isNotEmpty()) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                        }
+                    ),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -536,6 +571,20 @@ private fun ChatComposerBar(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
+                val sendEnabled = canSend && !isSending
+                val sendScale by animateFloatAsState(
+                    targetValue = if (sendEnabled) 1f else 0.94f,
+                    label = "send_btn_scale"
+                )
+                val sendContainerColor by animateColorAsState(
+                    targetValue = if (sendEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    label = "send_btn_color"
+                )
+
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (smsStats != null) {
                         Text(
@@ -547,16 +596,17 @@ private fun ChatComposerBar(
                     }
                     FilledIconButton(
                         onClick = onSendClick,
-                        enabled = canSend && !isSending,
+                        enabled = sendEnabled,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = sendContainerColor,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContainerColor = sendContainerColor,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         ),
                         modifier = Modifier
                             .size(48.dp)
+                            .scale(sendScale)
                             .testTag("send_message_button")
                     ) {
                         Icon(

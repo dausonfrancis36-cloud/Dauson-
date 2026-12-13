@@ -116,4 +116,67 @@ class ExampleUnitTest {
         SmsDeliveryTracker.removeByThread(20L)
         assertFalse(SmsDeliveryTracker.pendingMessages.value.any { it.localTag == tagBob })
     }
+
+    @Test
+    fun `theme catalog resolves all six themes in both light and dark modes`() {
+        val presets = com.example.domain.model.AppThemePreset.entries
+        assertEquals(6, presets.size)
+        assertEquals(
+            com.example.domain.model.AppThemePreset.OCEAN_BLUE,
+            com.example.domain.model.ChatAppearancePreferences().themePreset
+        )
+
+        presets.forEach { preset ->
+            val light = com.example.ui.theme.ThemeCatalog.resolve(preset, isDark = false)
+            val dark = com.example.ui.theme.ThemeCatalog.resolve(preset, isDark = true)
+
+            assertTrue(light.colorScheme.background != dark.colorScheme.background)
+            assertTrue(light.extendedColors.sentBubble != light.extendedColors.onSentBubble)
+            assertTrue(dark.extendedColors.sentBubble != dark.extendedColors.onSentBubble)
+            assertTrue(light.extendedColors.receivedBubble != light.extendedColors.onReceivedBubble)
+            assertTrue(dark.extendedColors.receivedBubble != dark.extendedColors.onReceivedBubble)
+        }
+    }
+
+    @Test
+    fun `chat appearance clamps corner radius and falls back safely on unknown enum names`() {
+        assertEquals(
+            com.example.domain.model.AppThemePreset.OCEAN_BLUE,
+            com.example.domain.model.AppThemePreset.fromName("UNKNOWN_THEME")
+        )
+        assertEquals(
+            com.example.domain.model.BubbleStyle.GRADIENT,
+            com.example.domain.model.BubbleStyle.fromName(null)
+        )
+        assertEquals(3, com.example.domain.model.BubbleStyle.entries.size)
+
+        val tooSmall = com.example.domain.model.ChatAppearancePreferences(cornerRadiusDp = 2)
+        assertEquals(10, tooSmall.safeCornerRadiusDp)
+
+        val tooLarge = com.example.domain.model.ChatAppearancePreferences(cornerRadiusDp = 99)
+        assertEquals(26, tooLarge.safeCornerRadiusDp)
+    }
+
+    @Test
+    fun `custom outgoing and incoming bubble color options override theme defaults cleanly`() {
+        val custom = com.example.domain.model.ChatAppearancePreferences(
+            themePreset = com.example.domain.model.AppThemePreset.MIDNIGHT,
+            bubbleStyle = com.example.domain.model.BubbleStyle.CLASSIC_TAIL,
+            outgoingColor = com.example.domain.model.OutgoingColorOption.CORAL_SUNSET,
+            incomingColor = com.example.domain.model.IncomingColorOption.MINT_TINT
+        )
+        val defaultSpec = com.example.ui.theme.ThemeCatalog.resolve(
+            com.example.domain.model.AppThemePreset.MIDNIGHT,
+            isDark = true
+        )
+        val customSpec = com.example.ui.theme.ThemeCatalog.resolve(
+            com.example.domain.model.AppThemePreset.MIDNIGHT,
+            isDark = true,
+            appearance = custom
+        )
+
+        assertTrue(customSpec.extendedColors.sentBubble != defaultSpec.extendedColors.sentBubble)
+        assertTrue(customSpec.extendedColors.receivedBubble != defaultSpec.extendedColors.receivedBubble)
+        assertTrue(customSpec.extendedColors.onReceivedBubble != customSpec.extendedColors.receivedBubble)
+    }
 }

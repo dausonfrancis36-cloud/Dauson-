@@ -9,6 +9,7 @@ import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
+import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.domain.model.ThemeMode
@@ -42,7 +43,8 @@ data class InboxUiState(
     val isLoading: Boolean = false,
     val syncError: String? = null,
     val showDefaultSmsBanner: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences()
 )
 
 class InboxViewModel(
@@ -63,7 +65,8 @@ class InboxViewModel(
         _searchQuery,
         _filter,
         preferencesRepository.isDefaultSmsBannerDismissed,
-        preferencesRepository.themeMode
+        preferencesRepository.themeMode,
+        preferencesRepository.chatAppearance
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val allConversations = values[0] as List<Conversation>
@@ -77,6 +80,7 @@ class InboxViewModel(
         val filter = values[7] as InboxFilter
         val bannerDismissed = values[8] as Boolean
         val themeMode = values[9] as ThemeMode
+        val chatAppearance = values[10] as ChatAppearancePreferences
 
         val trimmedQuery = query.trim()
         val normalizedQueryDigits = trimmedQuery.filter { it.isDigit() }
@@ -129,7 +133,8 @@ class InboxViewModel(
             isLoading = loading,
             syncError = syncError,
             showDefaultSmsBanner = perms.hasCoreSmsPermissions && !perms.isDefaultSmsApp && !bannerDismissed,
-            themeMode = themeMode
+            themeMode = themeMode,
+            chatAppearance = chatAppearance
         )
     }.stateIn(
         scope = viewModelScope,
@@ -176,6 +181,12 @@ class InboxViewModel(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun setChatAppearance(appearance: ChatAppearancePreferences) {
+        viewModelScope.launch {
+            preferencesRepository.setChatAppearance(appearance)
         }
     }
 

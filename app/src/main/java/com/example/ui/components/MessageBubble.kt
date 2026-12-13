@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -27,7 +25,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,11 +33,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.DeliveryStatus
 import com.example.domain.model.SmsMessage
+import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.LocalSwiftSmsColors
 import com.example.ui.util.TimestampFormatter
 
@@ -54,50 +53,47 @@ fun MessageBubble(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    appearance: ChatAppearancePreferences = LocalChatAppearance.current
 ) {
     val isOutgoing = message.type.isOutgoing
     val swiftColors = LocalSwiftSmsColors.current
     var showMenu by remember { mutableStateOf(false) }
 
-    val bubbleShape = if (isOutgoing) {
-        RoundedCornerShape(
-            topStart = 20.dp,
-            topEnd = if (isFirstInGroup) 20.dp else 6.dp,
-            bottomEnd = if (isLastInGroup) 6.dp else 6.dp,
-            bottomStart = 20.dp
-        )
-    } else {
-        RoundedCornerShape(
-            topStart = if (isFirstInGroup) 20.dp else 6.dp,
-            topEnd = 20.dp,
-            bottomEnd = 20.dp,
-            bottomStart = if (isLastInGroup) 6.dp else 6.dp
+    val bubbleShape = remember(
+        appearance.bubbleStyle,
+        isOutgoing,
+        isFirstInGroup,
+        isLastInGroup,
+        appearance.safeCornerRadiusDp
+    ) {
+        bubbleShapeFor(
+            style = appearance.bubbleStyle,
+            isOutgoing = isOutgoing,
+            isFirstInGroup = isFirstInGroup,
+            isLastInGroup = isLastInGroup,
+            cornerRadiusDp = appearance.safeCornerRadiusDp
         )
     }
 
     val isFailed = message.deliveryStatus == DeliveryStatus.FAILED
-    val bubbleColor = when {
-        isFailed -> MaterialTheme.colorScheme.errorContainer
-        isOutgoing -> swiftColors.sentBubble
-        else -> swiftColors.receivedBubble
-    }
     val textColor = when {
         isFailed -> MaterialTheme.colorScheme.onErrorContainer
         isOutgoing -> swiftColors.onSentBubble
         else -> swiftColors.onReceivedBubble
     }
-    val borderStroke = if (!isOutgoing && !isFailed) {
-        BorderStroke(1.dp, swiftColors.receivedBubbleBorder)
+
+    val topPadding = if (isFirstInGroup) {
+        appearance.messageSpacing.groupTopDp.dp
     } else {
-        null
+        appearance.messageSpacing.siblingTopDp.dp
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                top = if (isFirstInGroup) 6.dp else 2.dp,
+                top = topPadding,
                 bottom = if (isLastInGroup) 4.dp else 0.dp
             ),
         horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
@@ -106,23 +102,36 @@ fun MessageBubble(
             horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
         ) {
             Box {
-                Surface(
-                    color = bubbleColor,
-                    shape = bubbleShape,
-                    border = borderStroke,
-                    tonalElevation = if (isOutgoing) 0.dp else 1.dp,
+                Box(
                     modifier = Modifier
-                        .widthIn(max = 310.dp)
-                        .clip(bubbleShape)
+                        .widthIn(max = 312.dp)
+                        .bubbleContainerStyle(
+                            shape = bubbleShape,
+                            isOutgoing = isOutgoing,
+                            isFailed = isFailed,
+                            bubbleStyle = appearance.bubbleStyle,
+                            sentStart = swiftColors.sentBubble,
+                            sentEnd = swiftColors.sentBubbleGradientEnd,
+                            receivedColor = swiftColors.receivedBubble,
+                            receivedBorderColor = swiftColors.receivedBubbleBorder,
+                            failedColor = MaterialTheme.colorScheme.errorContainer
+                        )
                         .combinedClickable(
                             onClick = { if (isFailed) onRetry() },
                             onLongClick = { showMenu = true }
+                        )
+                        .bubbleTailContentPadding(
+                            bubbleStyle = appearance.bubbleStyle,
+                            isOutgoing = isOutgoing
                         )
                         .testTag("message_bubble_${message.id}")
                 ) {
                     Text(
                         text = message.body,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = appearance.fontSize.bodySp.sp,
+                            lineHeight = appearance.fontSize.lineHeightSp.sp
+                        ),
                         color = textColor,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
