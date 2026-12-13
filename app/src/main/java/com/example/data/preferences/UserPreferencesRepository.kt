@@ -37,6 +37,7 @@ class UserPreferencesRepository(private val context: Context) {
         val MESSAGE_SPACING = stringPreferencesKey("message_spacing")
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
         val DEFAULT_SMS_BANNER_DISMISSED = booleanPreferencesKey("default_sms_banner_dismissed")
+        val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
     }
 
@@ -67,6 +68,10 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[Keys.DEFAULT_SMS_BANNER_DISMISSED] ?: false
     }
 
+    val recentSearches: Flow<List<String>> = context.swiftSmsDataStore.data.map { prefs ->
+        decodeHistoryList(prefs[Keys.RECENT_SEARCHES_JSON])
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.swiftSmsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
@@ -92,6 +97,35 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun addSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        context.swiftSmsDataStore.edit { prefs ->
+            val current = decodeHistoryList(prefs[Keys.RECENT_SEARCHES_JSON])
+            val updated = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) })
+                .take(MAX_SEARCH_HISTORY)
+            prefs[Keys.RECENT_SEARCHES_JSON] = encodeHistoryList(updated)
+        }
+    }
+
+    suspend fun removeSearchHistoryItem(query: String) {
+        context.swiftSmsDataStore.edit { prefs ->
+            val current = decodeHistoryList(prefs[Keys.RECENT_SEARCHES_JSON])
+            val updated = current.filterNot { it.equals(query.trim(), ignoreCase = true) }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.RECENT_SEARCHES_JSON)
+            } else {
+                prefs[Keys.RECENT_SEARCHES_JSON] = encodeHistoryList(updated)
+            }
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        context.swiftSmsDataStore.edit { prefs ->
+            prefs.remove(Keys.RECENT_SEARCHES_JSON)
+        }
+    }
+
     fun observeDraft(addressKey: String): Flow<String> = context.swiftSmsDataStore.data.map { prefs ->
         prefs[Keys.draftKey(sanitizeKey(addressKey))] ?: ""
     }
@@ -107,6 +141,28 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    private fun decodeHistoryList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeHistoryList(list: List<String>): String {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
     private fun sanitizeKey(raw: String): String =
         raw.filter { it.isLetterOrDigit() || it == '_' }.ifEmpty { "unknown" }
+
+    private companion object {
+        const val MAX_SEARCH_HISTORY = 10
+    }
 }

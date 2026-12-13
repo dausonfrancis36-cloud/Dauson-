@@ -3,9 +3,11 @@ package com.example.ui.components
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,6 +103,7 @@ fun MessageBubble(
     onDelete: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    isSearchHighlighted: Boolean = false,
     appearance: ChatAppearancePreferences = LocalChatAppearance.current
 ) {
     val context = LocalContext.current
@@ -150,6 +153,14 @@ fun MessageBubble(
         Column(
             horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
         ) {
+            val highlightBorderColor by animateColorAsState(
+                targetValue = if (isSearchHighlighted) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    Color.Transparent
+                },
+                label = "search_bubble_highlight"
+            )
             Box {
                 Box(
                     modifier = Modifier
@@ -164,6 +175,17 @@ fun MessageBubble(
                             receivedColor = swiftColors.receivedBubble,
                             receivedBorderColor = swiftColors.receivedBubbleBorder,
                             failedColor = MaterialTheme.colorScheme.errorContainer
+                        )
+                        .then(
+                            if (isSearchHighlighted) {
+                                Modifier.border(
+                                    width = 2.5.dp,
+                                    color = highlightBorderColor,
+                                    shape = bubbleShape
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
                         .combinedClickable(
                             onClick = { if (isFailed) onRetry() },

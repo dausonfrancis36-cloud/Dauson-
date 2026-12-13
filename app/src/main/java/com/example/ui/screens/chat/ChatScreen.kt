@@ -126,12 +126,15 @@ fun ChatScreen(
     onAddAttachment: (MessageAttachment) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onAttachmentEvent: (String) -> Unit = {},
+    highlightMessageKey: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var activeHighlightKey by remember(highlightMessageKey) { mutableStateOf<String?>(null) }
+    var consumedHighlightKey by remember(highlightMessageKey) { mutableStateOf(false) }
     val appearance = LocalChatAppearance.current
     val swiftColors = LocalSwiftSmsColors.current
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -337,9 +340,30 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(highlightMessageKey, uiState.messages) {
+        if (!highlightMessageKey.isNullOrBlank() && !consumedHighlightKey && uiState.messages.isNotEmpty()) {
+            val targetIdx = uiState.messages.indexOfFirst { msg ->
+                val fullKey = "${msg.protocol.name}_${msg.id}_${msg.localTag.orEmpty()}"
+                val baseKey = "${msg.protocol.name}_${msg.id}_"
+                fullKey == highlightMessageKey ||
+                    (highlightMessageKey.startsWith(baseKey) && msg.id > 0L)
+            }
+            if (targetIdx >= 0) {
+                consumedHighlightKey = true
+                val matched = uiState.messages[targetIdx]
+                activeHighlightKey = "${matched.protocol.name}_${matched.id}_${matched.localTag.orEmpty()}"
+                listState.animateScrollToItem(targetIdx)
+                kotlinx.coroutines.delay(3_000L)
+                activeHighlightKey = null
+            }
+        }
+    }
+
     LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.isNotEmpty()) {
-            listState.animateScrollToItem(uiState.messages.lastIndex)
+        if (uiState.messages.isNotEmpty() && (highlightMessageKey.isNullOrBlank() || consumedHighlightKey)) {
+            if (highlightMessageKey.isNullOrBlank() || activeHighlightKey == null) {
+                listState.animateScrollToItem(uiState.messages.lastIndex)
+            }
         }
     }
 
@@ -607,11 +631,13 @@ fun ChatScreen(
                             )
                         }
 
+                        val msgKey = "${message.protocol.name}_${message.id}_${message.localTag.orEmpty()}"
                         MessageBubble(
                             message = message,
                             isFirstInGroup = isFirstInGroup,
                             isLastInGroup = isLastInGroup,
                             canDelete = uiState.isDefaultSmsApp,
+                            isSearchHighlighted = activeHighlightKey == msgKey,
                             onCopy = {
                                 ClipboardHelper.copyText(
                                     context = context,

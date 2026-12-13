@@ -51,6 +51,8 @@ import com.example.ui.screens.inbox.InboxScreen
 import com.example.ui.screens.inbox.InboxViewModel
 import com.example.ui.screens.newmessage.NewMessageScreen
 import com.example.ui.screens.newmessage.NewMessageViewModel
+import com.example.ui.screens.search.SmartSearchScreen
+import com.example.ui.screens.search.SmartSearchViewModel
 import com.example.ui.screens.settings.SettingsSheet
 import com.example.ui.screens.settings.SettingsTab
 import com.example.ui.theme.SwiftSmsTheme
@@ -63,13 +65,20 @@ data class DeepLinkTarget(
 
 private object Routes {
     const val INBOX = "inbox"
+    const val SEARCH = "search"
     const val NEW_MESSAGE = "new_message"
-    const val CHAT = "chat?threadId={threadId}&address={address}&draft={draft}"
+    const val CHAT = "chat?threadId={threadId}&address={address}&draft={draft}&highlight={highlight}"
 
-    fun chatRoute(threadId: Long, address: String, draft: String? = null): String {
+    fun chatRoute(
+        threadId: Long,
+        address: String,
+        draft: String? = null,
+        highlightKey: String? = null
+    ): String {
         val encodedAddr = Uri.encode(address)
         val encodedDraft = Uri.encode(draft.orEmpty())
-        return "chat?threadId=$threadId&address=$encodedAddr&draft=$encodedDraft"
+        val encodedHighlight = Uri.encode(highlightKey.orEmpty())
+        return "chat?threadId=$threadId&address=$encodedAddr&draft=$encodedDraft&highlight=$encodedHighlight"
     }
 }
 
@@ -79,7 +88,8 @@ private sealed interface TabletDetailPane {
     data class Chat(
         val threadId: Long,
         val address: String,
-        val draft: String? = null
+        val draft: String? = null,
+        val highlightMessageKey: String? = null
     ) : TabletDetailPane
 }
 
@@ -173,6 +183,7 @@ fun SwiftSmsApp(
 
             if (isExpandedLayout) {
                 var detailPane by remember { mutableStateOf<TabletDetailPane>(TabletDetailPane.None) }
+                var showTabletSearch by remember { mutableStateOf(false) }
 
                 LaunchedEffect(deepLinkTarget) {
                     if (deepLinkTarget != null) {
@@ -190,54 +201,108 @@ fun SwiftSmsApp(
                     }
                 }
 
-                if (detailPane !is TabletDetailPane.None) {
+                if (detailPane !is TabletDetailPane.None || showTabletSearch) {
                     BackHandler {
-                        detailPane = TabletDetailPane.None
+                        if (detailPane !is TabletDetailPane.None) {
+                            detailPane = TabletDetailPane.None
+                        } else {
+                            showTabletSearch = false
+                        }
                     }
                 }
 
                 Row(modifier = Modifier.fillMaxSize()) {
-                    InboxScreen(
-                        uiState = inboxState,
-                        selectedThreadId = (detailPane as? TabletDetailPane.Chat)?.threadId,
-                        onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
-                        onFilterSelected = inboxViewModel::onFilterSelected,
-                        onConversationClick = { conv ->
-                            detailPane = TabletDetailPane.Chat(
-                                threadId = conv.threadId,
-                                address = conv.address
+                    if (showTabletSearch) {
+                        val searchViewModel: SmartSearchViewModel = viewModel(
+                            factory = SmartSearchViewModel.Factory(
+                                smsRepository = appContainer.smsRepository,
+                                preferencesRepository = appContainer.userPreferencesRepository
                             )
-                        },
-                        onContactClick = { contact ->
-                            val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
-                            detailPane = TabletDetailPane.Chat(
-                                threadId = tid,
-                                address = contact.phoneNumber
-                            )
-                        },
-                        onNewMessageClick = {
-                            detailPane = TabletDetailPane.NewMessage
-                        },
-                        onMarkThreadRead = inboxViewModel::markThreadAsRead,
-                        onDeleteThread = { tid ->
-                            inboxViewModel.deleteThread(tid)
-                            if ((detailPane as? TabletDetailPane.Chat)?.threadId == tid) {
-                                detailPane = TabletDetailPane.None
-                            }
-                        },
-                        onDismissSyncError = inboxViewModel::dismissSyncError,
-                        onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
-                        onOpenAppSettings = openAppSettings,
-                        onRequestDefaultSms = requestDefaultSms,
-                        onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
-                        onOpenSettingsSheet = {
-                            settingsInitialTab = SettingsTab.GENERAL
-                            showSettingsSheet = true
-                        },
-                        modifier = Modifier
-                            .width(380.dp)
-                            .fillMaxHeight()
-                    )
+                        )
+                        val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
+
+                        SmartSearchScreen(
+                            uiState = searchState,
+                            showBackButton = true,
+                            onBackClick = { showTabletSearch = false },
+                            onQueryChanged = searchViewModel::onQueryChanged,
+                            onProtocolFilterSelected = searchViewModel::onProtocolFilterSelected,
+                            onAttachmentFilterSelected = searchViewModel::onAttachmentFilterSelected,
+                            onDateFilterSelected = searchViewModel::onDateFilterSelected,
+                            onCustomDateRangeSelected = searchViewModel::onCustomDateRangeSelected,
+                            onResetFilters = searchViewModel::resetFilters,
+                            onClearAll = searchViewModel::clearAll,
+                            onCommitHistory = searchViewModel::commitCurrentQueryToHistory,
+                            onApplyRecentSearch = searchViewModel::applyRecentSearch,
+                            onRemoveRecentSearch = searchViewModel::removeRecentSearch,
+                            onClearSearchHistory = searchViewModel::clearSearchHistory,
+                            onResultClick = { res ->
+                                val tid = if (res.threadId > 0L) {
+                                    res.threadId
+                                } else {
+                                    searchViewModel.resolveThreadIdForAddress(res.address)
+                                }
+                                detailPane = TabletDetailPane.Chat(
+                                    threadId = tid,
+                                    address = res.address,
+                                    highlightMessageKey = res.highlightKey
+                                )
+                            },
+                            onContactClick = { contact ->
+                                val tid = searchViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                detailPane = TabletDetailPane.Chat(
+                                    threadId = tid,
+                                    address = contact.phoneNumber
+                                )
+                            },
+                            modifier = Modifier
+                                .width(400.dp)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        InboxScreen(
+                            uiState = inboxState,
+                            selectedThreadId = (detailPane as? TabletDetailPane.Chat)?.threadId,
+                            onSearchQueryChanged = inboxViewModel::onSearchQueryChanged,
+                            onFilterSelected = inboxViewModel::onFilterSelected,
+                            onConversationClick = { conv ->
+                                detailPane = TabletDetailPane.Chat(
+                                    threadId = conv.threadId,
+                                    address = conv.address
+                                )
+                            },
+                            onContactClick = { contact ->
+                                val tid = inboxViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                detailPane = TabletDetailPane.Chat(
+                                    threadId = tid,
+                                    address = contact.phoneNumber
+                                )
+                            },
+                            onNewMessageClick = {
+                                detailPane = TabletDetailPane.NewMessage
+                            },
+                            onMarkThreadRead = inboxViewModel::markThreadAsRead,
+                            onDeleteThread = { tid ->
+                                inboxViewModel.deleteThread(tid)
+                                if ((detailPane as? TabletDetailPane.Chat)?.threadId == tid) {
+                                    detailPane = TabletDetailPane.None
+                                }
+                            },
+                            onDismissSyncError = inboxViewModel::dismissSyncError,
+                            onRequestPermissions = { multiPermissionLauncher.launch(coreSmsPermissions) },
+                            onOpenAppSettings = openAppSettings,
+                            onRequestDefaultSms = requestDefaultSms,
+                            onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                            onOpenSettingsSheet = {
+                                settingsInitialTab = SettingsTab.GENERAL
+                                showSettingsSheet = true
+                            },
+                            onOpenSmartSearch = { showTabletSearch = true },
+                            modifier = Modifier
+                                .width(380.dp)
+                                .fillMaxHeight()
+                        )
+                    }
 
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -318,7 +383,8 @@ fun SwiftSmsApp(
                                     },
                                     onAddAttachment = chatViewModel::addAttachment,
                                     onRemoveAttachment = chatViewModel::removeAttachment,
-                                    onAttachmentEvent = chatViewModel::notifyEvent
+                                    onAttachmentEvent = chatViewModel::notifyEvent,
+                                    highlightMessageKey = pane.highlightMessageKey
                                 )
                             }
                         }
@@ -406,6 +472,56 @@ fun SwiftSmsApp(
                             onOpenSettingsSheet = {
                                 settingsInitialTab = SettingsTab.GENERAL
                                 showSettingsSheet = true
+                            },
+                            onOpenSmartSearch = {
+                                navController.navigate(Routes.SEARCH)
+                            }
+                        )
+                    }
+
+                    composable(Routes.SEARCH) {
+                        val searchViewModel: SmartSearchViewModel = viewModel(
+                            factory = SmartSearchViewModel.Factory(
+                                smsRepository = appContainer.smsRepository,
+                                preferencesRepository = appContainer.userPreferencesRepository
+                            )
+                        )
+                        val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
+
+                        SmartSearchScreen(
+                            uiState = searchState,
+                            showBackButton = true,
+                            onBackClick = { navController.popBackStack() },
+                            onQueryChanged = searchViewModel::onQueryChanged,
+                            onProtocolFilterSelected = searchViewModel::onProtocolFilterSelected,
+                            onAttachmentFilterSelected = searchViewModel::onAttachmentFilterSelected,
+                            onDateFilterSelected = searchViewModel::onDateFilterSelected,
+                            onCustomDateRangeSelected = searchViewModel::onCustomDateRangeSelected,
+                            onResetFilters = searchViewModel::resetFilters,
+                            onClearAll = searchViewModel::clearAll,
+                            onCommitHistory = searchViewModel::commitCurrentQueryToHistory,
+                            onApplyRecentSearch = searchViewModel::applyRecentSearch,
+                            onRemoveRecentSearch = searchViewModel::removeRecentSearch,
+                            onClearSearchHistory = searchViewModel::clearSearchHistory,
+                            onResultClick = { res ->
+                                val tid = if (res.threadId > 0L) {
+                                    res.threadId
+                                } else {
+                                    searchViewModel.resolveThreadIdForAddress(res.address)
+                                }
+                                navController.navigate(
+                                    Routes.chatRoute(
+                                        threadId = tid,
+                                        address = res.address,
+                                        highlightKey = res.highlightKey
+                                    )
+                                )
+                            },
+                            onContactClick = { contact ->
+                                val tid = searchViewModel.resolveThreadIdForAddress(contact.phoneNumber)
+                                navController.navigate(
+                                    Routes.chatRoute(tid, contact.phoneNumber)
+                                )
                             }
                         )
                     }
@@ -446,6 +562,10 @@ fun SwiftSmsApp(
                             navArgument("draft") {
                                 type = NavType.StringType
                                 defaultValue = ""
+                            },
+                            navArgument("highlight") {
+                                type = NavType.StringType
+                                defaultValue = ""
                             }
                         )
                     ) { backStackEntry ->
@@ -454,6 +574,8 @@ fun SwiftSmsApp(
                         val address = Uri.decode(rawAddress)
                         val rawDraft = backStackEntry.arguments?.getString("draft").orEmpty()
                         val draft = Uri.decode(rawDraft).takeIf { it.isNotEmpty() }
+                        val rawHighlight = backStackEntry.arguments?.getString("highlight").orEmpty()
+                        val highlightKey = Uri.decode(rawHighlight).takeIf { it.isNotEmpty() }
 
                         val chatViewModel: ChatViewModel = viewModel(
                             key = "phone_chat_${threadId}_${address}",
@@ -488,7 +610,8 @@ fun SwiftSmsApp(
                             },
                             onAddAttachment = chatViewModel::addAttachment,
                             onRemoveAttachment = chatViewModel::removeAttachment,
-                            onAttachmentEvent = chatViewModel::notifyEvent
+                            onAttachmentEvent = chatViewModel::notifyEvent,
+                            highlightMessageKey = highlightKey
                         )
                     }
                 }

@@ -23,6 +23,7 @@ data class PermissionSnapshot(
 
 interface SmsRepository {
     val conversations: StateFlow<List<Conversation>>
+    val allMessages: Flow<List<SmsMessage>>
     val contacts: StateFlow<List<ContactInfo>>
     val permissions: StateFlow<PermissionSnapshot>
     val cellularStatus: StateFlow<CellularStatus>

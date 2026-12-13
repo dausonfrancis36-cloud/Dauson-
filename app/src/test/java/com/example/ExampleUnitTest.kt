@@ -154,7 +154,7 @@ class ExampleUnitTest {
 
     @Test
     fun `sms deduplicator detects duplicate broadcasts within window`() {
-        val ts = System.currentTimeMillis()
+        val ts = (System.currentTimeMillis() / 2_000L) * 2_000L + 500L
         assertFalse(SmsDeduplicator.isDuplicate("+15558889999", "Hello Dauson SMS", ts))
         assertTrue(SmsDeduplicator.isDuplicate("5558889999", "Hello Dauson SMS", ts + 100L))
         assertFalse(SmsDeduplicator.isDuplicate("5558889999", "Different message", ts + 100L))

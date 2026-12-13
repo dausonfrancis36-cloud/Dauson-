@@ -58,6 +58,12 @@ class AndroidSmsRepository(
     override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
 
     private val _allMessages = MutableStateFlow<List<SmsMessage>>(emptyList())
+    override val allMessages: Flow<List<SmsMessage>> = combine(
+        _allMessages,
+        SmsDeliveryTracker.pendingMessages
+    ) { persisted, pending ->
+        pending + persisted
+    }
 
     private val _contacts = MutableStateFlow<List<ContactInfo>>(emptyList())
     override val contacts: StateFlow<List<ContactInfo>> = _contacts.asStateFlow()
