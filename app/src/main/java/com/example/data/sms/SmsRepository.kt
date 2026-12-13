@@ -3,6 +3,8 @@ package com.example.data.sms
 import com.example.domain.model.CellularStatus
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
+import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MessageProtocol
 import com.example.domain.model.SmsMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,10 +41,22 @@ interface SmsRepository {
         subscriptionId: Int? = null
     ): Result<Unit>
 
+    suspend fun sendMms(
+        address: String,
+        body: String,
+        attachments: List<MessageAttachment>,
+        existingThreadId: Long = -1L,
+        subscriptionId: Int? = null
+    ): Result<Unit>
+
     suspend fun retryFailedSms(failedMessage: SmsMessage, subscriptionId: Int? = null): Result<Unit>
     suspend fun markThreadAsRead(threadId: Long)
     suspend fun deleteThread(threadId: Long): Boolean
-    suspend fun deleteMessage(messageId: Long, localTag: String?): Boolean
+    suspend fun deleteMessage(
+        messageId: Long,
+        localTag: String?,
+        protocol: MessageProtocol = MessageProtocol.SMS
+    ): Boolean
     fun refreshPermissionSnapshot()
     fun refreshCellularStatus()
     fun clearSyncError()

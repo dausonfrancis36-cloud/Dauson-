@@ -16,12 +16,23 @@ enum class MessageType(val rawType: Int) {
     }
 }
 
+enum class MessageProtocol {
+    SMS,
+    MMS,
+    RCS
+}
+
 enum class DeliveryStatus {
     NONE,
     SENDING,
     SENT,
     DELIVERED,
-    FAILED
+    FAILED,
+    /**
+     * Reserved strictly for authentic read receipts from a supported protocol (e.g., RCS).
+     * Traditional SMS/MMS must never transition to READ.
+     */
+    READ
 }
 
 data class SmsMessage(
@@ -34,7 +45,9 @@ data class SmsMessage(
     val deliveryStatus: DeliveryStatus = DeliveryStatus.NONE,
     val isRead: Boolean = true,
     val localTag: String? = null,
-    val failureReason: String? = null
+    val failureReason: String? = null,
+    val protocol: MessageProtocol = MessageProtocol.SMS,
+    val attachments: List<MessageAttachment> = emptyList()
 )
 
 data class Conversation(
@@ -47,7 +60,8 @@ data class Conversation(
     val latestTimestamp: Long,
     val isLastOutgoing: Boolean,
     val unreadCount: Int,
-    val messageCount: Int
+    val messageCount: Int,
+    val hasMediaAttachment: Boolean = false
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress

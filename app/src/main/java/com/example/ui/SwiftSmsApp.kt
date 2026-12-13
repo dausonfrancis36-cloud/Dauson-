@@ -315,7 +315,10 @@ fun SwiftSmsApp(
                                     onOpenThemeSettings = {
                                         settingsInitialTab = SettingsTab.THEME_GALLERY
                                         showSettingsSheet = true
-                                    }
+                                    },
+                                    onAddAttachment = chatViewModel::addAttachment,
+                                    onRemoveAttachment = chatViewModel::removeAttachment,
+                                    onAttachmentEvent = chatViewModel::notifyEvent
                                 )
                             }
                         }
@@ -482,7 +485,10 @@ fun SwiftSmsApp(
                             onOpenThemeSettings = {
                                 settingsInitialTab = SettingsTab.THEME_GALLERY
                                 showSettingsSheet = true
-                            }
+                            },
+                            onAddAttachment = chatViewModel::addAttachment,
+                            onRemoveAttachment = chatViewModel::removeAttachment,
+                            onAttachmentEvent = chatViewModel::notifyEvent
                         )
                     }
                 }

@@ -1,7 +1,19 @@
 package com.example.ui.screens.chat
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
 import android.telephony.SmsMessage as AndroidSmsMessage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,11 +49,13 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -71,20 +85,30 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.sms.AttachmentResolver
+import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
+import com.example.domain.model.MessageAttachment
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
+import com.example.ui.components.AttachmentPreviewStrip
 import com.example.ui.components.AvatarBadge
 import com.example.ui.components.CellularWarningBanner
+import com.example.ui.components.ChatAttachmentMenuSheet
 import com.example.ui.components.DeleteConversationDialog
+import com.example.ui.components.LocationShareDialog
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.chatRoomBackground
+import com.example.ui.components.shareAttachmentViaChooser
 import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.LocalSwiftSmsColors
 import com.example.ui.util.ClipboardHelper
 import com.example.ui.util.TimestampFormatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun ChatScreen(
@@ -99,6 +123,9 @@ fun ChatScreen(
     onDeleteMessage: (SmsMessage) -> Unit,
     onDeleteConversation: () -> Unit,
     onOpenThemeSettings: () -> Unit = {},
+    onAddAttachment: (MessageAttachment) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onAttachmentEvent: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -109,6 +136,189 @@ fun ChatScreen(
     val swiftColors = LocalSwiftSmsColors.current
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showAttachmentMenu by remember { mutableStateOf(false) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    var detectedLocationText by remember { mutableStateOf<String?>(null) }
+    var detectedLatLng by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var isLoadingLocation by remember { mutableStateOf(false) }
+    var locationError by remember { mutableStateOf<String?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val attachment = withContext(Dispatchers.IO) {
+                    AttachmentResolver.inspectPickedMedia(context, uri, AttachmentKind.IMAGE)
+                }
+                onAddAttachment(attachment)
+            }
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val attachment = withContext(Dispatchers.IO) {
+                    AttachmentResolver.inspectPickedMedia(context, uri, AttachmentKind.VIDEO)
+                }
+                onAddAttachment(attachment)
+            }
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                val attachment = withContext(Dispatchers.IO) {
+                    AttachmentResolver.inspectPickedMedia(context, uri, AttachmentKind.AUDIO)
+                }
+                onAddAttachment(attachment)
+            }
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val attachment = withContext(Dispatchers.IO) {
+                    AttachmentResolver.inspectPickedMedia(context, uri, AttachmentKind.DOCUMENT)
+                }
+                onAddAttachment(attachment)
+            }
+        }
+    }
+
+    val contactPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickContact()
+    ) { contactUri ->
+        if (contactUri != null) {
+            scope.launch {
+                val vcard = withContext(Dispatchers.IO) {
+                    AttachmentResolver.buildContactVCardAttachment(context, contactUri)
+                }
+                if (vcard != null) {
+                    onAddAttachment(vcard)
+                } else {
+                    onAttachmentEvent("Unable to read selected contact details.")
+                }
+            }
+        }
+    }
+
+    fun fetchApproximateLocation() {
+        isLoadingLocation = true
+        locationError = null
+        scope.launch {
+            val loc = withContext(Dispatchers.IO) { readApproximateLocation(context) }
+            isLoadingLocation = false
+            if (loc != null) {
+                detectedLatLng = loc.latitude to loc.longitude
+                detectedLocationText = String.format(
+                    Locale.US,
+                    "%.6f, %.6f",
+                    loc.latitude,
+                    loc.longitude
+                )
+            } else {
+                locationError = "Unable to acquire location fix. Enter a place or address manually below."
+            }
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            fetchApproximateLocation()
+        } else {
+            locationError = "Location permission denied. You can still type an address or coordinates below."
+        }
+    }
+
+    if (showAttachmentMenu) {
+        ChatAttachmentMenuSheet(
+            onPickPhoto = {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideo = {
+                videoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            onPickAudio = {
+                audioPickerLauncher.launch(arrayOf("audio/*"))
+            },
+            onPickDocument = {
+                documentPickerLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/msword",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "text/plain"
+                    )
+                )
+            },
+            onPickContact = {
+                contactPickerLauncher.launch(null)
+            },
+            onPickLocation = {
+                locationError = null
+                showLocationDialog = true
+            },
+            onDismiss = { showAttachmentMenu = false }
+        )
+    }
+
+    if (showLocationDialog) {
+        LocationShareDialog(
+            currentLocationText = detectedLocationText,
+            isLoadingLocation = isLoadingLocation,
+            locationError = locationError,
+            onRequestCurrentLocation = {
+                val hasCoarse = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasCoarse) {
+                    fetchApproximateLocation()
+                } else {
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            },
+            onConfirmLocation = { placeText ->
+                val coords = detectedLatLng
+                val coordMatch = coords != null && placeText == String.format(
+                    Locale.US,
+                    "%.6f, %.6f",
+                    coords.first,
+                    coords.second
+                )
+                val attachment = if (coordMatch && coords != null) {
+                    AttachmentResolver.buildStaticLocationAttachment(coords.first, coords.second)
+                } else {
+                    AttachmentResolver.buildManualLocationAttachment(placeText)
+                }
+                onAddAttachment(attachment)
+                showLocationDialog = false
+            },
+            onDismiss = { showLocationDialog = false }
+        )
+    }
 
     if (showDeleteConfirm) {
         DeleteConversationDialog(
@@ -294,15 +504,22 @@ fun ChatScreen(
             }
         },
         bottomBar = {
+            val hasAttachments = uiState.pendingAttachments.isNotEmpty()
+            val hasUnsupported = uiState.pendingAttachments.any { !it.canSendOverMms }
             ChatComposerBar(
                 inputText = uiState.inputText,
+                pendingAttachments = uiState.pendingAttachments,
                 isSending = uiState.isSending,
                 canSend = uiState.hasSendPermission &&
-                    uiState.inputText.isNotBlank() &&
+                    !hasUnsupported &&
+                    (uiState.inputText.isNotBlank() || hasAttachments) &&
                     uiState.cellularStatus.canAttemptSend,
                 availableSims = uiState.availableSims,
                 selectedSimId = uiState.selectedSimId,
                 validationError = uiState.validationError,
+                onAttachClick = { showAttachmentMenu = true },
+                onRemoveAttachment = onRemoveAttachment,
+                onShareExternal = { att -> shareAttachmentViaChooser(context, att) },
                 onInputChanged = onInputChanged,
                 onSimSelected = onSimSelected,
                 onSendClick = onSendClick
@@ -363,7 +580,7 @@ fun ChatScreen(
                 ) {
                     itemsIndexed(
                         items = uiState.messages,
-                        key = { index, msg -> "${msg.id}_${msg.localTag ?: index}" }
+                        key = { index, msg -> "${msg.protocol.name}_${msg.id}_${msg.localTag ?: index}" }
                     ) { index, message ->
                         val prev = uiState.messages.getOrNull(index - 1)
                         val next = uiState.messages.getOrNull(index + 1)
@@ -441,11 +658,15 @@ private fun DaySeparatorPill(label: String) {
 @Composable
 private fun ChatComposerBar(
     inputText: String,
+    pendingAttachments: List<MessageAttachment>,
     isSending: Boolean,
     canSend: Boolean,
     availableSims: List<SimCardInfo>,
     selectedSimId: Int?,
     validationError: String?,
+    onAttachClick: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onShareExternal: (MessageAttachment) -> Unit,
     onInputChanged: (String) -> Unit,
     onSimSelected: (Int) -> Unit,
     onSendClick: () -> Unit
@@ -476,6 +697,12 @@ private fun ChatComposerBar(
                 .navigationBarsPadding()
         ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            AttachmentPreviewStrip(
+                attachments = pendingAttachments,
+                onRemove = onRemoveAttachment,
+                onShareExternal = onShareExternal
+            )
 
             if (availableSims.size > 1) {
                 Row(
@@ -525,15 +752,35 @@ private fun ChatComposerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                FilledTonalIconButton(
+                    onClick = onAttachClick,
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("attach_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Attach media, document, contact, or location",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(26.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (inputText.isNotEmpty()) {
+                        if (inputText.isNotEmpty() || pendingAttachments.isNotEmpty()) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
@@ -549,7 +796,15 @@ private fun ChatComposerBar(
                     ) {
                         if (inputText.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.type_message_hint),
+                                text = if (pendingAttachments.any {
+                                        it.canSendOverMms &&
+                                            it.kind != AttachmentKind.LOCATION
+                                    }
+                                ) {
+                                    "Add caption (MMS)"
+                                } else {
+                                    stringResource(R.string.type_message_hint)
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -619,4 +874,41 @@ private fun ChatComposerBar(
             }
         }
     }
+}
+
+@SuppressLint("MissingPermission")
+private suspend fun readApproximateLocation(context: Context): Location? {
+    val hasCoarse = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasCoarse) return null
+
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
+    val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+
+    for (provider in providers) {
+        val last = runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+        if (last != null) return last
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && providers.isNotEmpty()) {
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            runCatching {
+                manager.getCurrentLocation(
+                    providers.first(),
+                    signal,
+                    context.mainExecutor
+                ) { location ->
+                    if (cont.isActive) cont.resume(location, onCancellation = null)
+                }
+            }.onFailure {
+                if (cont.isActive) cont.resume(null, onCancellation = null)
+            }
+        }
+    }
+    return null
 }

@@ -16,13 +16,17 @@ import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.domain.model.DeliveryStatus
+import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MessageProtocol
 import com.example.domain.model.MessageType
 import com.example.domain.model.SmsMessage
+import com.example.platform.mms.MmsController
 import com.example.platform.sms.DefaultSmsHelper
 import com.example.platform.sms.SimAndNetworkHelper
 import com.example.platform.sms.SmsDeliveryTracker
@@ -92,6 +96,7 @@ class AndroidSmsRepository(
     }
 
     init {
+        SmsDeliveryTracker.initialize(context)
         registerObserversIfPermitted()
         refreshCellularStatus()
         scope.launch {
@@ -144,7 +149,17 @@ class AndroidSmsRepository(
         if (snapshot.hasReadSms && !smsObserverRegistered) {
             runCatching {
                 context.contentResolver.registerContentObserver(
+                    Telephony.MmsSms.CONTENT_URI,
+                    true,
+                    smsObserver
+                )
+                context.contentResolver.registerContentObserver(
                     Telephony.Sms.CONTENT_URI,
+                    true,
+                    smsObserver
+                )
+                context.contentResolver.registerContentObserver(
+                    Telephony.Mms.CONTENT_URI,
                     true,
                     smsObserver
                 )
@@ -182,9 +197,11 @@ class AndroidSmsRepository(
             _isLoading.value = true
             try {
                 loadContactsOnly()
-                val loadedMessages = queryAllSmsMessages()
-                SmsDeliveryTracker.pruneMatchedMessages(loadedMessages)
-                _allMessages.value = loadedMessages
+                val smsList = queryAllSmsMessages()
+                val mmsList = withContext(Dispatchers.IO) { MmsController.queryAllMmsMessages(context) }
+                val combined = (smsList + mmsList).sortedByDescending { it.timestamp }
+                SmsDeliveryTracker.pruneMatchedMessages(combined)
+                _allMessages.value = combined
                 rebuildConversationsFromCache()
             } finally {
                 _isLoading.value = false
@@ -247,7 +264,7 @@ class AndroidSmsRepository(
                     val rawStatus = cursor.safeInt(statusIdx, Telephony.Sms.STATUS_NONE)
                     val deliveryStatus = mapDeliveryStatus(type, rawStatus)
                     val failureReason = if (deliveryStatus == DeliveryStatus.FAILED) {
-                        SmsDeliveryTracker.getFailureReasonForId(id) ?: "Failed to send"
+                        SmsDeliveryTracker.getFailureReasonForId(id, MessageProtocol.SMS) ?: "Failed to send"
                     } else {
                         null
                     }
@@ -262,7 +279,8 @@ class AndroidSmsRepository(
                             type = type,
                             deliveryStatus = deliveryStatus,
                             isRead = cursor.safeInt(readIdx, 1) == 1,
-                            failureReason = failureReason
+                            failureReason = failureReason,
+                            protocol = MessageProtocol.SMS
                         )
                     )
                 }
@@ -333,17 +351,25 @@ class AndroidSmsRepository(
 
         val result = grouped.values.map { acc ->
             val contact = resolveContactForAddress(acc.address)
+            val preview = acc.latest.body.ifBlank {
+                if (acc.latest.attachments.isNotEmpty()) {
+                    MmsController.summarizeAttachmentTypes(acc.latest.attachments.map { it.kind })
+                } else {
+                    ""
+                }
+            }
             Conversation(
                 threadId = acc.threadId,
                 address = acc.address,
                 formattedAddress = ContactsDataSource.formatDisplayNumber(acc.address),
                 contactName = contact?.displayName,
                 contactPhotoUri = contact?.photoUri,
-                latestMessage = acc.latest.body,
+                latestMessage = preview,
                 latestTimestamp = acc.latest.timestamp,
                 isLastOutgoing = acc.latest.type.isOutgoing,
                 unreadCount = acc.unreadCount,
-                messageCount = acc.messageCount
+                messageCount = acc.messageCount,
+                hasMediaAttachment = acc.latest.attachments.isNotEmpty()
             )
         }.sortedByDescending { it.latestTimestamp }
 
@@ -409,7 +435,7 @@ class AndroidSmsRepository(
 
         return@withContext sendMutex.withLock {
             val now = System.currentTimeMillis()
-            val signature = "${ContactsDataSource.normalizePhoneKey(cleanAddress)}|${cleanBody.hashCode()}"
+            val signature = "SMS|${ContactsDataSource.normalizePhoneKey(cleanAddress)}|${cleanBody.hashCode()}"
             if (signature == lastDispatchSignature && (now - lastDispatchTimestamp) < 1_500L) {
                 return@withLock Result.failure(IllegalStateException("Duplicate message prevented."))
             }
@@ -444,17 +470,24 @@ class AndroidSmsRepository(
                 }.getOrNull()
             }
 
+            val smsManager = SimAndNetworkHelper.resolveSmsManager(context, subscriptionId)
+                ?: return@withLock Result.failure(IllegalStateException("SMS service is unavailable on this device."))
+
+            val parts = runCatching { smsManager.divideMessage(cleanBody) }.getOrNull()
+            if (parts.isNullOrEmpty()) {
+                return@withLock Result.failure(IllegalStateException("Unable to encode SMS message."))
+            }
+
             val localTag = SmsDeliveryTracker.registerOutgoing(
                 threadId = resolvedThreadId,
                 address = cleanAddress,
                 body = cleanBody,
-                timestamp = now
+                timestamp = now,
+                protocol = MessageProtocol.SMS,
+                expectedParts = parts.size
             )
 
             try {
-                val smsManager = SimAndNetworkHelper.resolveSmsManager(context, subscriptionId)
-                    ?: throw IllegalStateException("SMS service is unavailable on this device.")
-
                 val requestBase = localTag.hashCode()
                 val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     PendingIntent.FLAG_MUTABLE
@@ -462,56 +495,36 @@ class AndroidSmsRepository(
                     0
                 }
 
-                val sentIntent = PendingIntent.getBroadcast(
-                    context,
-                    requestBase,
-                    Intent(context, SmsStatusReceiver::class.java).apply {
-                        action = SmsStatusReceiver.ACTION_SMS_SENT
-                        putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
-                        putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
-                )
-
-                val deliveredIntent = PendingIntent.getBroadcast(
-                    context,
-                    requestBase + 1,
-                    Intent(context, SmsStatusReceiver::class.java).apply {
-                        action = SmsStatusReceiver.ACTION_SMS_DELIVERED
-                        putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
-                        putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
-                )
-
-                val parts = smsManager.divideMessage(cleanBody)
-                if (parts.isNullOrEmpty()) {
-                    throw IllegalStateException("Unable to encode SMS message.")
-                }
-
                 if (parts.size > 1) {
                     val sentIntents = ArrayList<PendingIntent>(parts.size)
                     val deliveryIntents = ArrayList<PendingIntent>(parts.size)
                     for (i in parts.indices) {
-                        if (i == parts.lastIndex) {
-                            sentIntents.add(sentIntent)
-                            deliveryIntents.add(deliveredIntent)
-                        } else {
-                            val sentPartPending = PendingIntent.getBroadcast(
-                                context,
-                                requestBase + 10 + i,
-                                Intent(context, SmsStatusReceiver::class.java),
-                                PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
-                            )
-                            val deliveredPartPending = PendingIntent.getBroadcast(
-                                context,
-                                requestBase + 100 + i,
-                                Intent(context, SmsStatusReceiver::class.java),
-                                PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
-                            )
-                            sentIntents.add(sentPartPending)
-                            deliveryIntents.add(deliveredPartPending)
-                        }
+                        val sentPartPending = PendingIntent.getBroadcast(
+                            context,
+                            requestBase + (i * 2),
+                            Intent(context, SmsStatusReceiver::class.java).apply {
+                                action = SmsStatusReceiver.ACTION_SMS_SENT
+                                putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
+                                putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
+                                putExtra(SmsStatusReceiver.EXTRA_PART_INDEX, i)
+                                putExtra(SmsStatusReceiver.EXTRA_PART_COUNT, parts.size)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+                        )
+                        val deliveredPartPending = PendingIntent.getBroadcast(
+                            context,
+                            requestBase + (i * 2) + 1,
+                            Intent(context, SmsStatusReceiver::class.java).apply {
+                                action = SmsStatusReceiver.ACTION_SMS_DELIVERED
+                                putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
+                                putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
+                                putExtra(SmsStatusReceiver.EXTRA_PART_INDEX, i)
+                                putExtra(SmsStatusReceiver.EXTRA_PART_COUNT, parts.size)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+                        )
+                        sentIntents.add(sentPartPending)
+                        deliveryIntents.add(deliveredPartPending)
                     }
                     smsManager.sendMultipartTextMessage(
                         cleanAddress,
@@ -521,6 +534,32 @@ class AndroidSmsRepository(
                         deliveryIntents
                     )
                 } else {
+                    val sentIntent = PendingIntent.getBroadcast(
+                        context,
+                        requestBase,
+                        Intent(context, SmsStatusReceiver::class.java).apply {
+                            action = SmsStatusReceiver.ACTION_SMS_SENT
+                            putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
+                            putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
+                            putExtra(SmsStatusReceiver.EXTRA_PART_INDEX, 0)
+                            putExtra(SmsStatusReceiver.EXTRA_PART_COUNT, 1)
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+                    )
+
+                    val deliveredIntent = PendingIntent.getBroadcast(
+                        context,
+                        requestBase + 1,
+                        Intent(context, SmsStatusReceiver::class.java).apply {
+                            action = SmsStatusReceiver.ACTION_SMS_DELIVERED
+                            putExtra(SmsStatusReceiver.EXTRA_LOCAL_TAG, localTag)
+                            putExtra(SmsStatusReceiver.EXTRA_MESSAGE_URI, insertedUri?.toString())
+                            putExtra(SmsStatusReceiver.EXTRA_PART_INDEX, 0)
+                            putExtra(SmsStatusReceiver.EXTRA_PART_COUNT, 1)
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+                    )
+
                     smsManager.sendTextMessage(
                         cleanAddress,
                         null,
@@ -548,7 +587,9 @@ class AndroidSmsRepository(
                     if (updated > 0) {
                         runCatching { ContentUris.parseId(insertedUri) }
                             .getOrNull()
-                            ?.let { id -> SmsDeliveryTracker.recordFailureReasonForId(id, reason) }
+                            ?.let { id ->
+                                SmsDeliveryTracker.recordFailureReasonForId(id, reason, MessageProtocol.SMS)
+                            }
                         SmsDeliveryTracker.removeByTag(localTag)
                     }
                     refreshAll()
@@ -558,17 +599,84 @@ class AndroidSmsRepository(
         }
     }
 
+    override suspend fun sendMms(
+        address: String,
+        body: String,
+        attachments: List<MessageAttachment>,
+        existingThreadId: Long,
+        subscriptionId: Int?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val validation = PhoneNumberValidator.validate(address)
+        if (validation is PhoneValidationResult.Invalid) {
+            return@withContext Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val cleanAddress = (validation as PhoneValidationResult.Valid).sanitizedAddress
+        val cleanBody = body.trim()
+
+        refreshPermissionSnapshot()
+        if (!_permissions.value.hasSendSms) {
+            return@withContext Result.failure(SecurityException("SEND_SMS permission is required to send MMS."))
+        }
+
+        val cellular = SimAndNetworkHelper.inspectCellularStatus(context)
+        _cellularStatus.value = cellular
+        if (!cellular.canAttemptSend) {
+            return@withContext Result.failure(
+                IllegalStateException(cellular.statusMessage ?: "Cellular network unavailable for MMS.")
+            )
+        }
+
+        return@withContext sendMutex.withLock {
+            val now = System.currentTimeMillis()
+            val attHash = attachments.joinToString(",") { "${it.kind.name}:${it.displayName}:${it.sizeBytes}" }
+            val signature = "MMS|${ContactsDataSource.normalizePhoneKey(cleanAddress)}|${cleanBody.hashCode()}|$attHash"
+            if (signature == lastDispatchSignature && (now - lastDispatchTimestamp) < 1_500L) {
+                return@withLock Result.failure(IllegalStateException("Duplicate MMS prevented."))
+            }
+            lastDispatchSignature = signature
+            lastDispatchTimestamp = now
+
+            val resolvedThreadId = when {
+                existingThreadId > 0L -> existingThreadId
+                else -> findThreadIdForAddress(cleanAddress)
+                    ?: runCatching { Telephony.Threads.getOrCreateThreadId(context, cleanAddress) }
+                        .getOrDefault(-1L)
+            }
+
+            MmsController.sendMms(
+                context = context,
+                address = cleanAddress,
+                body = cleanBody,
+                attachments = attachments,
+                threadId = resolvedThreadId,
+                subscriptionId = subscriptionId
+            ).also {
+                refreshAll()
+            }
+        }
+    }
+
     override suspend fun retryFailedSms(
         failedMessage: SmsMessage,
         subscriptionId: Int?
     ): Result<Unit> {
-        deleteMessage(failedMessage.id, failedMessage.localTag)
-        return sendSms(
-            address = failedMessage.address,
-            body = failedMessage.body,
-            existingThreadId = failedMessage.threadId,
-            subscriptionId = subscriptionId
-        )
+        deleteMessage(failedMessage.id, failedMessage.localTag, failedMessage.protocol)
+        return if (failedMessage.protocol == MessageProtocol.MMS && failedMessage.attachments.isNotEmpty()) {
+            sendMms(
+                address = failedMessage.address,
+                body = failedMessage.body,
+                attachments = failedMessage.attachments,
+                existingThreadId = failedMessage.threadId,
+                subscriptionId = subscriptionId
+            )
+        } else {
+            sendSms(
+                address = failedMessage.address,
+                body = failedMessage.body,
+                existingThreadId = failedMessage.threadId,
+                subscriptionId = subscriptionId
+            )
+        }
     }
 
     override suspend fun markThreadAsRead(threadId: Long) {
@@ -585,6 +693,12 @@ class AndroidSmsRepository(
                     "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
                     arrayOf(threadId.toString())
                 )
+                context.contentResolver.update(
+                    Telephony.Mms.Inbox.CONTENT_URI,
+                    values,
+                    "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
+                    arrayOf(threadId.toString())
+                )
                 refreshAll()
             }
         }
@@ -597,35 +711,48 @@ class AndroidSmsRepository(
         val deleted = runCatching {
             val uri: Uri = ContentUris.withAppendedId(Telephony.Sms.Conversations.CONTENT_URI, threadId)
             val rows = context.contentResolver.delete(uri, null, null)
-            if (rows == 0) {
+            val mmsRows = context.contentResolver.delete(
+                Telephony.Mms.CONTENT_URI,
+                "${Telephony.Mms.THREAD_ID} = ?",
+                arrayOf(threadId.toString())
+            )
+            if (rows == 0 && mmsRows == 0) {
                 context.contentResolver.delete(
                     Telephony.Sms.CONTENT_URI,
                     "${Telephony.Sms.THREAD_ID} = ?",
                     arrayOf(threadId.toString())
                 )
             } else {
-                rows
+                rows + mmsRows
             }
         }.getOrDefault(0)
         refreshAll()
         deleted > 0
     }
 
-    override suspend fun deleteMessage(messageId: Long, localTag: String?): Boolean =
-        withContext(Dispatchers.IO) {
-            if (localTag != null) {
-                SmsDeliveryTracker.removeByTag(localTag)
-            }
-            if (messageId <= 0L) return@withContext localTag != null
-            if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
-
-            val deleted = runCatching {
-                val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, messageId)
-                context.contentResolver.delete(uri, null, null)
-            }.getOrDefault(0)
-            refreshAll()
-            deleted > 0
+    override suspend fun deleteMessage(
+        messageId: Long,
+        localTag: String?,
+        protocol: MessageProtocol
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (localTag != null) {
+            SmsDeliveryTracker.removeByTag(localTag)
         }
+        if (messageId <= 0L) return@withContext localTag != null
+        if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
+
+        val deleted = runCatching {
+            val baseUri = if (protocol == MessageProtocol.MMS) {
+                "content://mms".toUri()
+            } else {
+                Telephony.Sms.CONTENT_URI
+            }
+            val uri = ContentUris.withAppendedId(baseUri, messageId)
+            context.contentResolver.delete(uri, null, null)
+        }.getOrDefault(0)
+        refreshAll()
+        deleted > 0
+    }
 
     private fun Cursor.safeString(index: Int): String? =
         if (index >= 0 && !isNull(index)) getString(index) else null

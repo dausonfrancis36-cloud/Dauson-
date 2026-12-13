@@ -8,9 +8,12 @@ import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PhoneNumberValidator
 import com.example.data.sms.PhoneValidationResult
 import com.example.data.sms.SmsRepository
+import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
+import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageType
+import com.example.domain.model.MmsCompatibility
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -31,6 +34,7 @@ data class ChatUiState(
     val contactPhotoUri: String? = null,
     val messages: List<SmsMessage> = emptyList(),
     val inputText: String = "",
+    val pendingAttachments: List<MessageAttachment> = emptyList(),
     val isSending: Boolean = false,
     val isDefaultSmsApp: Boolean = false,
     val hasSendPermission: Boolean = false,
@@ -54,6 +58,7 @@ class ChatViewModel(
 ) : ViewModel() {
 
     private val _inputText = MutableStateFlow(initialDraft.orEmpty())
+    private val _pendingAttachments = MutableStateFlow<List<MessageAttachment>>(emptyList())
     private val _isSending = MutableStateFlow(false)
     private val _selectedSimId = MutableStateFlow<Int?>(null)
     private val _validationError = MutableStateFlow<String?>(null)
@@ -93,6 +98,7 @@ class ChatViewModel(
         smsRepository.permissions,
         smsRepository.cellularStatus,
         _inputText,
+        _pendingAttachments,
         _isSending,
         _selectedSimId,
         _validationError
@@ -102,9 +108,11 @@ class ChatViewModel(
         val perms = values[2] as com.example.data.sms.PermissionSnapshot
         val cellular = values[3] as CellularStatus
         val text = values[4] as String
-        val sending = values[5] as Boolean
-        val selectedSim = values[6] as Int?
-        val validationError = values[7] as String?
+        @Suppress("UNCHECKED_CAST")
+        val attachments = values[5] as List<MessageAttachment>
+        val sending = values[6] as Boolean
+        val selectedSim = values[7] as Int?
+        val validationError = values[8] as String?
 
         val contact = smsRepository.resolveContactForAddress(address)
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
@@ -123,6 +131,7 @@ class ChatViewModel(
             contactPhotoUri = contact?.photoUri,
             messages = messages,
             inputText = text,
+            pendingAttachments = attachments,
             isSending = sending,
             isDefaultSmsApp = perms.isDefaultSmsApp,
             hasSendPermission = perms.hasSendSms,
@@ -155,12 +164,39 @@ class ChatViewModel(
         _selectedSimId.value = subscriptionId
     }
 
+    fun addAttachment(attachment: MessageAttachment) {
+        _validationError.value = null
+        _pendingAttachments.value = (_pendingAttachments.value + attachment).take(5)
+        if (attachment.compatibility == MmsCompatibility.UNSUPPORTED_DIRECT_MMS) {
+            _validationError.value = attachment.compatibilityNote
+        }
+    }
+
+    fun removeAttachment(attachmentId: String) {
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == attachmentId }
+        if (_pendingAttachments.value.none { it.compatibility == MmsCompatibility.UNSUPPORTED_DIRECT_MMS }) {
+            _validationError.value = null
+        }
+    }
+
+    fun notifyEvent(message: String) {
+        _events.tryEmit(message)
+    }
+
     fun sendMessage() {
         if (_isSending.value) return
+        val attachments = _pendingAttachments.value
+        val unsupported = attachments.firstOrNull { it.compatibility == MmsCompatibility.UNSUPPORTED_DIRECT_MMS }
+        if (unsupported != null) {
+            _validationError.value = unsupported.compatibilityNote
+                ?: "Remove unsupported attachment or use Share via Another App."
+            return
+        }
+
         val rawBody = _inputText.value
         val textToSend = rawBody.trim()
-        if (textToSend.isEmpty()) {
-            _validationError.value = "Enter a message before sending."
+        if (textToSend.isEmpty() && attachments.isEmpty()) {
+            _validationError.value = "Enter a message or add an attachment before sending."
             return
         }
 
@@ -187,23 +223,55 @@ class ChatViewModel(
             _isSending.value = true
             _validationError.value = null
             _inputText.value = ""
+            _pendingAttachments.value = emptyList()
             preferencesRepository.saveDraft(draftKey, "")
 
-            val result = smsRepository.sendSms(
-                address = address,
-                body = textToSend,
-                existingThreadId = currentState.threadId,
-                subscriptionId = currentState.selectedSimId
-            )
+            val hasMmsMedia = attachments.any {
+                it.kind == AttachmentKind.IMAGE ||
+                    it.kind == AttachmentKind.VIDEO ||
+                    it.kind == AttachmentKind.AUDIO ||
+                    it.kind == AttachmentKind.VCARD
+            }
+
+            val result = if (hasMmsMedia) {
+                smsRepository.sendMms(
+                    address = address,
+                    body = textToSend,
+                    attachments = attachments,
+                    existingThreadId = currentState.threadId,
+                    subscriptionId = currentState.selectedSimId
+                )
+            } else {
+                val composedBody = if (attachments.any { it.kind == AttachmentKind.LOCATION }) {
+                    buildString {
+                        if (textToSend.isNotBlank()) appendLine(textToSend)
+                        attachments.filter { it.kind == AttachmentKind.LOCATION }.forEach { loc ->
+                            append("📍 ").append(loc.displayName)
+                            loc.locationLink?.let { append("\n").append(it) }
+                        }
+                    }.trim()
+                } else {
+                    textToSend
+                }
+                smsRepository.sendSms(
+                    address = address,
+                    body = composedBody,
+                    existingThreadId = currentState.threadId,
+                    subscriptionId = currentState.selectedSimId
+                )
+            }
 
             _isSending.value = false
             result.onFailure { err ->
-                // Restore message text if pre-flight failed before dispatch
-                if (_inputText.value.isEmpty()) {
+                // Restore message text and attachments if pre-flight failed before dispatch
+                if (_inputText.value.isEmpty() && rawBody.isNotEmpty()) {
                     _inputText.value = rawBody
                     preferencesRepository.saveDraft(draftKey, rawBody)
                 }
-                _events.tryEmit(err.message ?: "Unable to send SMS")
+                if (_pendingAttachments.value.isEmpty() && attachments.isNotEmpty()) {
+                    _pendingAttachments.value = attachments
+                }
+                _events.tryEmit(err.message ?: "Unable to send message")
             }
         }
     }
@@ -222,7 +290,7 @@ class ChatViewModel(
 
     fun deleteMessage(message: SmsMessage) {
         viewModelScope.launch {
-            val ok = smsRepository.deleteMessage(message.id, message.localTag)
+            val ok = smsRepository.deleteMessage(message.id, message.localTag, message.protocol)
             if (!ok) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
             }
