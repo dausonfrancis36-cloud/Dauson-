@@ -38,12 +38,59 @@ jobs:
           java-version: '21'
 
       - name: Set up Android SDK (API 36.1 & Build Tools 36.0.0)
-        uses: android-actions/setup-android@v4
-        with:
-          packages: |
-            platform-tools
-            platforms;android-36.1
-            build-tools;36.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Error: Android SDK directory not found at $SDK_ROOT"
+            exit 1
+          fi
+
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "Error: sdkmanager binary not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+
+          echo "Using Android SDK at: $SDK_ROOT"
+          echo "Using sdkmanager at: $SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+
+          MISSING_PACKAGES=()
+          [ -d "$SDK_ROOT/platform-tools" ] || MISSING_PACKAGES+=("platform-tools")
+          [ -f "$SDK_ROOT/platforms/android-36.1/android.jar" ] || MISSING_PACKAGES+=("platforms;android-36.1")
+          [ -d "$SDK_ROOT/build-tools/36.0.0" ] || MISSING_PACKAGES+=("build-tools;36.0.0")
+
+          if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${MISSING_PACKAGES[*]}"
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${MISSING_PACKAGES[@]}"
+          else
+            echo "All required Android SDK packages are already installed."
+          fi
+
+          test -d "$SDK_ROOT/platform-tools"
+          test -f "$SDK_ROOT/platforms/android-36.1/android.jar"
+          test -d "$SDK_ROOT/build-tools/36.0.0"
+
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "$SDK_ROOT/platform-tools"
+            echo "$(dirname "$SDKMANAGER")"
+          } >> "$GITHUB_PATH"
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
 
       - name: Set up Gradle & validate wrapper
         uses: gradle/actions/setup-gradle@v6
