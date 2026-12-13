@@ -2,68 +2,76 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val BrandBlueLight = Color(0xFF1453C6)
-val OnBrandBlueLight = Color(0xFFFFFFFF)
-val BrandBlueContainerLight = Color(0xFFD9E4FF)
-val OnBrandBlueContainerLight = Color(0xFF001946)
+// Dauson SMS Official Brand Palette
+// Primary: Deep Navy Blue, Electric Blue, Cyan | Secondary: White
 
-val SlateSecondaryLight = Color(0xFF4B5D78)
-val OnSlateSecondaryLight = Color(0xFFFFFFFF)
-val SlateContainerLight = Color(0xFFE3EBF6)
-val OnSlateContainerLight = Color(0xFF12233B)
+// Light Theme Tokens
+val BrandBlueLight = Color(0xFF0D5BFF) // Electric Blue
+val OnBrandBlueLight = Color(0xFFFFFFFF) // White
+val BrandBlueContainerLight = Color(0xFFDCE8FF)
+val OnBrandBlueContainerLight = Color(0xFF051642) // Deep Navy Blue
 
-val WarmCoralLight = Color(0xFFC95D3A)
-val OnWarmCoralLight = Color(0xFFFFFFFF)
-val WarmCoralContainerLight = Color(0xFFFFDBD0)
-val OnWarmCoralContainerLight = Color(0xFF3E1004)
+val NavySecondaryLight = Color(0xFF0A265E) // Deep Navy Blue
+val OnNavySecondaryLight = Color(0xFFFFFFFF) // White
+val NavyContainerLight = Color(0xFFE1EAFA)
+val OnNavyContainerLight = Color(0xFF051642)
 
-val BackgroundLight = Color(0xFFF6F8FC)
-val SurfaceLight = Color(0xFFF6F8FC)
-val SurfaceContainerLowLight = Color(0xFFFFFFFF)
-val SurfaceContainerLight = Color(0xFFEDF2FA)
-val SurfaceContainerHighLight = Color(0xFFE4ECF7)
-val OnSurfaceLight = Color(0xFF111827)
-val OnSurfaceVariantLight = Color(0xFF536175)
-val OutlineLight = Color(0xFF7B879B)
-val OutlineVariantLight = Color(0xFFD9E2EE)
+val CyanTertiaryLight = Color(0xFF008BBF) // Accessible Cyan for Light surfaces
+val OnCyanTertiaryLight = Color(0xFFFFFFFF) // White
+val CyanContainerLight = Color(0xFFCEF3FF)
+val OnCyanContainerLight = Color(0xFF002C3D)
 
-val SentBubbleLight = Color(0xFF1453C6)
-val OnSentBubbleLight = Color(0xFFFFFFFF)
-val ReceivedBubbleLight = Color(0xFFFFFFFF)
-val OnReceivedBubbleLight = Color(0xFF111827)
-val ReceivedBubbleBorderLight = Color(0xFFE1E8F2)
+val BackgroundLight = Color(0xFFF6F9FF)
+val SurfaceLight = Color(0xFFF6F9FF)
+val SurfaceContainerLowLight = Color(0xFFFFFFFF) // Pure White
+val SurfaceContainerLight = Color(0xFFECF3FE)
+val SurfaceContainerHighLight = Color(0xFFE0EBFC)
+val OnSurfaceLight = Color(0xFF071433) // Deep Navy Ink
+val OnSurfaceVariantLight = Color(0xFF47597A)
+val OutlineLight = Color(0xFF7283A1)
+val OutlineVariantLight = Color(0xFFD4E1F5)
 
-// Dark Theme Tokens
-val BrandBlueDark = Color(0xFFA8C7FA)
-val OnBrandBlueDark = Color(0xFF042D6F)
-val BrandBlueContainerDark = Color(0xFF1447A6)
-val OnBrandBlueContainerDark = Color(0xFFE0EBFF)
+val SentBubbleLight = Color(0xFF0D5BFF) // Electric Blue
+val OnSentBubbleLight = Color(0xFFFFFFFF) // White
+val ReceivedBubbleLight = Color(0xFFFFFFFF) // White
+val OnReceivedBubbleLight = Color(0xFF071433)
+val ReceivedBubbleBorderLight = Color(0xFFD4E1F5)
+val UnreadAccentLight = Color(0xFF0D5BFF)
+val DeliveredCheckLight = Color(0xFF0094CC) // Cyan
 
-val SlateSecondaryDark = Color(0xFFB6C7E0)
-val OnSlateSecondaryDark = Color(0xFF203148)
-val SlateContainerDark = Color(0xFF28384F)
-val OnSlateContainerDark = Color(0xFFD9E5F7)
+// Dark Theme Tokens (Deep Navy + Electric Blue + Cyan + White)
+val BrandBlueDark = Color(0xFF5CA3FF)
+val OnBrandBlueDark = Color(0xFF031B4B)
+val BrandBlueContainerDark = Color(0xFF0D42B8)
+val OnBrandBlueContainerDark = Color(0xFFEAF2FF)
 
-val WarmCoralDark = Color(0xFFFFB59D)
-val OnWarmCoralDark = Color(0xFF5D1D08)
-val WarmCoralContainerDark = Color(0xFF7D2E16)
-val OnWarmCoralContainerDark = Color(0xFFFFDBD0)
+val NavySecondaryDark = Color(0xFF36D6FF) // Luminous Cyan
+val OnNavySecondaryDark = Color(0xFF002636)
+val NavyContainerDark = Color(0xFF0B3A57)
+val OnNavyContainerDark = Color(0xFFC9F2FF)
 
-val BackgroundDark = Color(0xFF0D1117)
-val SurfaceDark = Color(0xFF0D1117)
-val SurfaceContainerLowDark = Color(0xFF151B24)
-val SurfaceContainerDark = Color(0xFF1C2330)
-val SurfaceContainerHighDark = Color(0xFF252E3D)
-val OnSurfaceDark = Color(0xFFF0F4FA)
-val OnSurfaceVariantDark = Color(0xFFA3B1C6)
-val OutlineDark = Color(0xFF6B7A90)
-val OutlineVariantDark = Color(0xFF283242)
+val CyanTertiaryDark = Color(0xFF70E1FF)
+val OnCyanTertiaryDark = Color(0xFF002733)
+val CyanContainerDark = Color(0xFF0C4359)
+val OnCyanContainerDark = Color(0xFFD6F6FF)
 
-val SentBubbleDark = Color(0xFF1E56C5)
-val OnSentBubbleDark = Color(0xFFF5F9FF)
-val ReceivedBubbleDark = Color(0xFF1B222E)
-val OnReceivedBubbleDark = Color(0xFFEDF2FA)
-val ReceivedBubbleBorderDark = Color(0xFF2B3547)
+val BackgroundDark = Color(0xFF050E24) // Deep Navy
+val SurfaceDark = Color(0xFF050E24)
+val SurfaceContainerLowDark = Color(0xFF0A1736)
+val SurfaceContainerDark = Color(0xFF102147)
+val SurfaceContainerHighDark = Color(0xFF172C59)
+val OnSurfaceDark = Color(0xFFF4F8FF) // Crisp White
+val OnSurfaceVariantDark = Color(0xFF9CB1D4)
+val OutlineDark = Color(0xFF5D74A1)
+val OutlineVariantDark = Color(0xFF203563)
+
+val SentBubbleDark = Color(0xFF1258FA) // Electric Blue
+val OnSentBubbleDark = Color(0xFFFFFFFF) // White
+val ReceivedBubbleDark = Color(0xFF0F1F42) // Deep Navy Card
+val OnReceivedBubbleDark = Color(0xFFF0F6FF) // Crisp White
+val ReceivedBubbleBorderDark = Color(0xFF213766)
+val UnreadAccentDark = Color(0xFF26D4FF) // Cyan
+val DeliveredCheckDark = Color(0xFF26D4FF) // Cyan
 
 val ErrorLight = Color(0xFFBA1A1A)
 val OnErrorLight = Color(0xFFFFFFFF)
@@ -75,14 +83,14 @@ val OnErrorDark = Color(0xFF690005)
 val ErrorContainerDark = Color(0xFF93000A)
 val OnErrorContainerDark = Color(0xFFFFDAD6)
 
-// Deterministic Avatar Palette (soft, high-contrast tones)
+// Deterministic Avatar Palette aligned with Dauson SMS blue/navy/cyan tones
 val AvatarPalette = listOf(
-    Color(0xFF1453C6),
+    Color(0xFF0D5BFF),
+    Color(0xFF051642),
+    Color(0xFF008BBF),
+    Color(0xFF1D4ED8),
     Color(0xFF0E7490),
-    Color(0xFF6D28D9),
-    Color(0xFFC95D3A),
-    Color(0xFF0F766E),
-    Color(0xFF4338CA),
-    Color(0xFFBE185D),
-    Color(0xFF0369A1)
+    Color(0xFF2563EB),
+    Color(0xFF0F4C81),
+    Color(0xFF0284C7)
 )

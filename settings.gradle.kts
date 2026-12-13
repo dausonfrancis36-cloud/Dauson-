@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Swift SMS"
+rootProject.name = "Dauson SMS"
 
 include(":app")

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -127,19 +129,19 @@ fun PermissionGateView(
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            tonalElevation = 2.dp,
+            shape = CircleShape,
+            tonalElevation = 3.dp,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.widthIn(max = 240.dp)
+            border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            modifier = Modifier.size(132.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_sms_empty_1796384592260),
-                contentDescription = stringResource(R.string.permissions_title),
-                contentScale = ContentScale.Crop,
+                painter = painterResource(id = R.drawable.dauson_sms_logo),
+                contentDescription = stringResource(R.string.dauson_logo_cd),
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .padding(6.dp)
+                    .clip(CircleShape)
             )
         }
 

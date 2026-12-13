@@ -1,4 +1,4 @@
-name: Swift SMS Android CI
+name: Dauson SMS Android CI
 
 on:
   push:
@@ -201,7 +201,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Swift SMS Android CI Summary"
+            echo "## Dauson SMS Android CI Summary"
             echo ""
             echo "| Check | Status / Details |"
             echo "| :--- | :--- |"

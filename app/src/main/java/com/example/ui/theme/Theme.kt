@@ -36,8 +36,8 @@ val LocalSwiftSmsColors = staticCompositionLocalOf {
         receivedBubble = ReceivedBubbleLight,
         onReceivedBubble = OnReceivedBubbleLight,
         receivedBubbleBorder = ReceivedBubbleBorderLight,
-        unreadAccent = BrandBlueLight,
-        deliveredCheck = BrandBlueLight
+        unreadAccent = UnreadAccentLight,
+        deliveredCheck = DeliveredCheckLight
     )
 }
 
@@ -46,14 +46,14 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = OnBrandBlueLight,
     primaryContainer = BrandBlueContainerLight,
     onPrimaryContainer = OnBrandBlueContainerLight,
-    secondary = SlateSecondaryLight,
-    onSecondary = OnSlateSecondaryLight,
-    secondaryContainer = SlateContainerLight,
-    onSecondaryContainer = OnSlateContainerLight,
-    tertiary = WarmCoralLight,
-    onTertiary = OnWarmCoralLight,
-    tertiaryContainer = WarmCoralContainerLight,
-    onTertiaryContainer = OnWarmCoralContainerLight,
+    secondary = NavySecondaryLight,
+    onSecondary = OnNavySecondaryLight,
+    secondaryContainer = NavyContainerLight,
+    onSecondaryContainer = OnNavyContainerLight,
+    tertiary = CyanTertiaryLight,
+    onTertiary = OnCyanTertiaryLight,
+    tertiaryContainer = CyanContainerLight,
+    onTertiaryContainer = OnCyanContainerLight,
     background = BackgroundLight,
     onBackground = OnSurfaceLight,
     surface = SurfaceLight,
@@ -78,14 +78,14 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = OnBrandBlueDark,
     primaryContainer = BrandBlueContainerDark,
     onPrimaryContainer = OnBrandBlueContainerDark,
-    secondary = SlateSecondaryDark,
-    onSecondary = OnSlateSecondaryDark,
-    secondaryContainer = SlateContainerDark,
-    onSecondaryContainer = OnSlateContainerDark,
-    tertiary = WarmCoralDark,
-    onTertiary = OnWarmCoralDark,
-    tertiaryContainer = WarmCoralContainerDark,
-    onTertiaryContainer = OnWarmCoralContainerDark,
+    secondary = NavySecondaryDark,
+    onSecondary = OnNavySecondaryDark,
+    secondaryContainer = NavyContainerDark,
+    onSecondaryContainer = OnNavyContainerDark,
+    tertiary = CyanTertiaryDark,
+    onTertiary = OnCyanTertiaryDark,
+    tertiaryContainer = CyanContainerDark,
+    onTertiaryContainer = OnCyanContainerDark,
     background = BackgroundDark,
     onBackground = OnSurfaceDark,
     surface = SurfaceDark,
@@ -142,8 +142,8 @@ fun SwiftSmsTheme(
             receivedBubble = ReceivedBubbleDark,
             onReceivedBubble = OnReceivedBubbleDark,
             receivedBubbleBorder = ReceivedBubbleBorderDark,
-            unreadAccent = BrandBlueDark,
-            deliveredCheck = BrandBlueDark
+            unreadAccent = UnreadAccentDark,
+            deliveredCheck = DeliveredCheckDark
         )
     } else {
         SwiftSmsExtendedColors(
@@ -152,8 +152,8 @@ fun SwiftSmsTheme(
             receivedBubble = ReceivedBubbleLight,
             onReceivedBubble = OnReceivedBubbleLight,
             receivedBubbleBorder = ReceivedBubbleBorderLight,
-            unreadAccent = BrandBlueLight,
-            deliveredCheck = BrandBlueLight
+            unreadAccent = UnreadAccentLight,
+            deliveredCheck = DeliveredCheckLight
         )
     }
 

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/swift_sms_icon_fg_clean"
+        android:drawable="@drawable/dauson_sms_icon_fg"
         android:gravity="center" />
 </layer-list>

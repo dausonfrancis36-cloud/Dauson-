@@ -224,7 +224,7 @@ class ChatViewModel(
         viewModelScope.launch {
             val ok = smsRepository.deleteMessage(message.id, message.localTag)
             if (!ok) {
-                _events.tryEmit("Set Swift SMS as default app to delete stored messages")
+                _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
             }
         }
     }
@@ -236,7 +236,7 @@ class ChatViewModel(
             if (ok) {
                 onDeleted()
             } else {
-                _events.tryEmit("Set Swift SMS as default app to delete conversations")
+                _events.tryEmit("Set Dauson SMS as default app to delete conversations")
             }
         }
     }

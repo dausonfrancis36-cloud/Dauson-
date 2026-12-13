@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Swift SMS</string>
+    <string name="app_name">Dauson SMS</string>
     <string name="search_hint">Search contacts &amp; messages</string>
     <string name="new_message">New message</string>
     <string name="filter_all">All</string>
@@ -10,8 +10,10 @@
     <string name="call_cd">Call contact</string>
     <string name="more_options_cd">More options</string>
     <string name="clear_search_cd">Clear search</string>
+    <string name="dauson_logo_cd">Dauson SMS logo</string>
+    <string name="dauson_portrait_cd">Dauson SMS personal portrait</string>
     <string name="settings_title">Settings</string>
-    <string name="default_sms_banner_title">Set Swift SMS as default</string>
+    <string name="default_sms_banner_title">Set Dauson SMS as default</string>
     <string name="default_sms_banner_body">Enable marking threads as read, deleting messages, and direct inbox delivery.</string>
     <string name="set_default">Set default</string>
     <string name="dismiss">Dismiss</string>
@@ -19,7 +21,7 @@
     <string name="empty_inbox_subtitle">Start a conversation with any contact or phone number. Everything works offline via your mobile network.</string>
     <string name="empty_search_title">No matching conversations</string>
     <string name="empty_search_subtitle">Try searching another name, phone number, or message keyword.</string>
-    <string name="permissions_title">Connect Swift SMS to your messages</string>
+    <string name="permissions_title">Connect Dauson SMS to your messages</string>
     <string name="permissions_subtitle">Grant SMS permissions to read, receive, and send texts over your carrier network. Contacts access can be enabled later when picking a recipient.</string>
     <string name="grant_permissions">Grant permissions</string>
     <string name="open_settings">Open app settings</string>
