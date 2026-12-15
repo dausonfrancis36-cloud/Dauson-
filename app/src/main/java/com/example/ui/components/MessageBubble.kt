@@ -188,7 +188,9 @@ fun MessageBubble(
                             }
                         )
                         .combinedClickable(
-                            onClick = { if (isFailed) onRetry() },
+                            onClick = {
+                                if (isFailed) onRetry()
+                            },
                             onLongClick = { showMenu = true }
                         )
                         .bubbleTailContentPadding(

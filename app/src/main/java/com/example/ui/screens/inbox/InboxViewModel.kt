@@ -328,14 +328,12 @@ class InboxViewModel(
                 _events.tryEmit("Set Dauson SMS as default app to delete stored conversations.")
                 return@launch
             }
-            var deletedCount = 0
-            val deletedKeys = mutableListOf<String>()
             val deletedIds = mutableSetOf<Long>()
+            val deletedKeys = mutableListOf<String>()
             conversations.forEach { conv ->
                 if (conv.threadId > 0L && smsRepository.deleteThread(conv.threadId)) {
-                    deletedCount++
-                    deletedKeys.add(conv.conversationKey)
                     deletedIds.add(conv.threadId)
+                    deletedKeys.add(conv.conversationKey)
                 }
             }
             if (deletedKeys.isNotEmpty()) {
@@ -345,6 +343,7 @@ class InboxViewModel(
             if (deletedIds.isNotEmpty()) {
                 onDeletedThreadIds(deletedIds)
             }
+            val deletedCount = deletedIds.size
             _events.tryEmit(
                 when {
                     deletedCount == 0 -> "No stored conversations were deleted."

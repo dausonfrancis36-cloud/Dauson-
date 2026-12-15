@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,12 +81,14 @@ fun ConversationListItem(
     val containerColor = when {
         isMultiSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         isActiveThread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        hasUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
         conversation.isPinned -> MaterialTheme.colorScheme.surfaceContainer
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
     val borderStroke = when {
         isMultiSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        hasUnread -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
         conversation.isPinned && !isArchiveScreen ->
             BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
         else -> null
@@ -124,46 +127,66 @@ fun ConversationListItem(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isMultiSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                            )
+                            .border(
+                                width = 1.8.dp,
+                                color = if (isMultiSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                shape = CircleShape
+                            )
+                            .clickable { onToggleSelect() }
+                            .testTag("conversation_select_circle_${conversation.threadId}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isMultiSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
                         .clickable { onToggleSelect() }
                 ) {
-                    if (isMultiSelected) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = CircleShape,
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        AvatarBadge(
-                            displayName = conversation.displayTitle,
-                            phoneNumber = conversation.formattedAddress,
-                            photoUri = conversation.contactPhotoUri,
-                            size = 52.dp
+                    AvatarBadge(
+                        displayName = conversation.displayTitle,
+                        phoneNumber = conversation.formattedAddress,
+                        photoUri = conversation.contactPhotoUri,
+                        size = 52.dp
+                    )
+                    if (hasUnread && !isMultiSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .padding(2.dp)
+                                .clip(CircleShape)
+                                .background(swiftColors.unreadAccent)
                         )
-                        if (hasUnread) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(13.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(2.dp)
-                                    .clip(CircleShape)
-                                    .background(swiftColors.unreadAccent)
-                            )
-                        }
                     }
                 }
 
@@ -249,7 +272,7 @@ fun ConversationListItem(
                         Text(
                             text = previewText.ifBlank { "(No text)" },
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Normal
                             ),
                             color = if (hasUnread) {
                                 MaterialTheme.colorScheme.onSurface

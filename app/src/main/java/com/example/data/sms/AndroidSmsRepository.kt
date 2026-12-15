@@ -714,6 +714,7 @@ class AndroidSmsRepository(
         if (threadId <= 0L) return@withContext false
         SmsDeliveryTracker.removeByThread(threadId)
         if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
+
         val deleted = runCatching {
             val uri: Uri = ContentUris.withAppendedId(Telephony.Sms.Conversations.CONTENT_URI, threadId)
             val rows = context.contentResolver.delete(uri, null, null)
@@ -732,7 +733,9 @@ class AndroidSmsRepository(
                 rows + mmsRows
             }
         }.getOrDefault(0)
-        refreshAll()
+        if (deleted > 0) {
+            refreshAll()
+        }
         deleted > 0
     }
 
@@ -756,7 +759,9 @@ class AndroidSmsRepository(
             val uri = ContentUris.withAppendedId(baseUri, messageId)
             context.contentResolver.delete(uri, null, null)
         }.getOrDefault(0)
-        refreshAll()
+        if (deleted > 0) {
+            refreshAll()
+        }
         deleted > 0
     }
 
