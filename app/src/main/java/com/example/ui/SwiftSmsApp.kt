@@ -42,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.update.UpdateLaunchAction
 import com.example.di.AppContainer
 import com.example.platform.sms.DefaultSmsHelper
 import com.example.ui.components.EmptyStateView
@@ -113,7 +114,8 @@ fun SwiftSmsApp(
     val inboxViewModel: InboxViewModel = viewModel(
         factory = InboxViewModel.Factory(
             smsRepository = appContainer.smsRepository,
-            preferencesRepository = appContainer.userPreferencesRepository
+            preferencesRepository = appContainer.userPreferencesRepository,
+            appUpdateManager = appContainer.appUpdateManager
         )
     )
     val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
@@ -149,6 +151,31 @@ fun SwiftSmsApp(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         inboxViewModel.onPermissionsUpdated()
+    }
+
+    val unknownSourcesSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        inboxViewModel.onInstallPermissionReturned()
+    }
+
+    val apkInstallerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        inboxViewModel.onInstallerActivityResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(appContainer.appUpdateManager) {
+        appContainer.appUpdateManager.launchActions.collect { action ->
+            when (action) {
+                is UpdateLaunchAction.OpenUnknownSourcesSettings -> {
+                    runCatching { unknownSourcesSettingsLauncher.launch(action.intent) }
+                }
+                is UpdateLaunchAction.LaunchPackageInstaller -> {
+                    runCatching { apkInstallerLauncher.launch(action.intent) }
+                }
+            }
+        }
     }
 
     val openAppSettings = {
@@ -368,6 +395,11 @@ fun SwiftSmsApp(
                                 onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
                                 onRequestNotifications = requestNotifications,
                                 onDismissNotificationBanner = inboxViewModel::dismissNotificationBanner,
+                                onStartUpdateDownload = inboxViewModel::startUpdateDownload,
+                                onSnoozeUpdateLater = inboxViewModel::snoozeUpdateLater,
+                                onCancelUpdateDownload = inboxViewModel::cancelUpdateDownload,
+                                onInstallPreparedUpdate = inboxViewModel::installPreparedUpdate,
+                                onDismissUpdateFailure = inboxViewModel::dismissUpdateFailure,
                                 onOpenSettingsSheet = {
                                     settingsInitialTab = SettingsTab.GENERAL
                                     showSettingsSheet = true
@@ -585,6 +617,11 @@ fun SwiftSmsApp(
                             onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
                             onRequestNotifications = requestNotifications,
                             onDismissNotificationBanner = inboxViewModel::dismissNotificationBanner,
+                            onStartUpdateDownload = inboxViewModel::startUpdateDownload,
+                            onSnoozeUpdateLater = inboxViewModel::snoozeUpdateLater,
+                            onCancelUpdateDownload = inboxViewModel::cancelUpdateDownload,
+                            onInstallPreparedUpdate = inboxViewModel::installPreparedUpdate,
+                            onDismissUpdateFailure = inboxViewModel::dismissUpdateFailure,
                             onOpenSettingsSheet = {
                                 settingsInitialTab = SettingsTab.GENERAL
                                 showSettingsSheet = true
@@ -810,6 +847,14 @@ fun SwiftSmsApp(
                         showSettingsSheet = false
                         singlePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                     },
+                    installedAppInfo = inboxState.installedAppInfo,
+                    updatePreferences = inboxState.updatePreferences,
+                    updateStatus = inboxState.updateStatus,
+                    onAutoUpdateCheckChanged = inboxViewModel::setAutoUpdateCheckEnabled,
+                    onCheckForUpdates = { inboxViewModel.checkForUpdates(manual = true) },
+                    onUpdateNow = inboxViewModel::startUpdateDownload,
+                    onInstallPreparedUpdate = inboxViewModel::installPreparedUpdate,
+                    onCancelUpdateDownload = inboxViewModel::cancelUpdateDownload,
                     onDismiss = { showSettingsSheet = false }
                 )
             }

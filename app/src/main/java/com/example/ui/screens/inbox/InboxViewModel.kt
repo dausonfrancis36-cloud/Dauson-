@@ -1,5 +1,6 @@
 package com.example.ui.screens.inbox
 
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,21 +8,26 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
+import com.example.data.update.AppUpdateManager
 import com.example.domain.conversation.ConversationStateManager
+import com.example.domain.model.AppUpdatePreferences
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.domain.model.ConversationManagementPrefs
+import com.example.domain.model.InstalledAppInfo
 import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.ThemeMode
+import com.example.domain.model.UpdateUiStatus
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -53,7 +59,10 @@ data class InboxUiState(
     val showDefaultSmsBanner: Boolean = false,
     val showNotificationBanner: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences()
+    val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences(),
+    val installedAppInfo: InstalledAppInfo? = null,
+    val updatePreferences: AppUpdatePreferences = AppUpdatePreferences(),
+    val updateStatus: UpdateUiStatus = UpdateUiStatus.Idle
 ) {
     val isSelectionMode: Boolean
         get() = selectedKeys.isNotEmpty()
@@ -61,7 +70,8 @@ data class InboxUiState(
 
 class InboxViewModel(
     private val smsRepository: SmsRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val appUpdateManager: AppUpdateManager? = null
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -70,7 +80,18 @@ class InboxViewModel(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
-    val uiState: StateFlow<InboxUiState> = combine(
+    init {
+        appUpdateManager?.let { manager ->
+            viewModelScope.launch {
+                manager.events.collect { msg ->
+                    _events.tryEmit(msg)
+                }
+            }
+            manager.checkIfAutoCheckDue()
+        }
+    }
+
+    private val baseContentState = combine(
         smsRepository.conversations,
         smsRepository.contacts,
         smsRepository.permissions,
@@ -179,13 +200,27 @@ class InboxViewModel(
             themeMode = themeMode,
             chatAppearance = chatAppearance
         )
+    }
+
+    val uiState: StateFlow<InboxUiState> = combine(
+        baseContentState,
+        preferencesRepository.appUpdatePreferences,
+        appUpdateManager?.status ?: flowOf(UpdateUiStatus.Idle)
+    ) { base, updatePrefs, updateStatus ->
+        base.copy(
+            installedAppInfo = appUpdateManager?.installedAppInfo,
+            updatePreferences = updatePrefs,
+            updateStatus = updateStatus
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = InboxUiState(
             permissions = smsRepository.permissions.value,
             cellularStatus = smsRepository.cellularStatus.value,
-            isLoading = smsRepository.isLoading.value
+            isLoading = smsRepository.isLoading.value,
+            installedAppInfo = appUpdateManager?.installedAppInfo,
+            updateStatus = appUpdateManager?.status?.value ?: UpdateUiStatus.Idle
         )
     )
 
@@ -406,13 +441,56 @@ class InboxViewModel(
         return smsRepository.findThreadIdForAddress(address) ?: -1L
     }
 
+    fun checkForUpdates(manual: Boolean = true) {
+        appUpdateManager?.checkForUpdates(manual = manual)
+    }
+
+    fun startUpdateDownload() {
+        appUpdateManager?.startDownloadAndInstall()
+    }
+
+    fun snoozeUpdateLater() {
+        appUpdateManager?.snoozeUpdateLater()
+    }
+
+    fun cancelUpdateDownload() {
+        appUpdateManager?.cancelDownload()
+    }
+
+    fun installPreparedUpdate() {
+        appUpdateManager?.installPreparedApk()
+    }
+
+    fun dismissUpdateFailure() {
+        appUpdateManager?.dismissFailure()
+    }
+
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
+        if (appUpdateManager != null) {
+            appUpdateManager.setAutoUpdateCheckEnabled(enabled)
+        } else {
+            viewModelScope.launch {
+                preferencesRepository.setAutoUpdateCheckEnabled(enabled)
+            }
+        }
+    }
+
+    fun onInstallPermissionReturned() {
+        appUpdateManager?.onInstallPermissionReturned()
+    }
+
+    fun onInstallerActivityResult(resultCode: Int, data: Intent?) {
+        appUpdateManager?.onInstallerActivityResult(resultCode, data)
+    }
+
     class Factory(
         private val smsRepository: SmsRepository,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val appUpdateManager: AppUpdateManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return InboxViewModel(smsRepository, preferencesRepository) as T
+            return InboxViewModel(smsRepository, preferencesRepository, appUpdateManager) as T
         }
     }
 }

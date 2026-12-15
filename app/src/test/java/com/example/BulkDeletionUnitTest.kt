@@ -176,9 +176,15 @@ class BulkDeletionUnitTest {
 
         // Verify Select All and Clear Selection on remaining 10 messages
         chatVm.selectAllMessages()
-        assertEquals(10, chatVm.uiState.value.selectedMessageKeys.size)
+        val afterSelectAll = withTimeout(5_000L) {
+            chatVm.uiState.first { it.selectedMessageKeys.size == 10 }
+        }
+        assertEquals(10, afterSelectAll.selectedMessageKeys.size)
         chatVm.clearMessageSelection()
-        assertFalse(chatVm.uiState.value.isSelectionMode)
+        val afterClear = withTimeout(5_000L) {
+            chatVm.uiState.first { !it.isSelectionMode }
+        }
+        assertFalse(afterClear.isSelectionMode)
 
         collectorJob.cancel()
     }

@@ -84,6 +84,7 @@ import com.example.ui.components.ConversationListItem
 import com.example.ui.components.DefaultSmsBanner
 import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.InboxUpdateCard
 import com.example.ui.components.MuteConversationDialog
 import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.PermissionGateView
@@ -121,6 +122,11 @@ fun InboxScreen(
     onDismissDefaultSmsBanner: () -> Unit,
     onRequestNotifications: () -> Unit = {},
     onDismissNotificationBanner: () -> Unit = {},
+    onStartUpdateDownload: () -> Unit = {},
+    onSnoozeUpdateLater: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallPreparedUpdate: () -> Unit = {},
+    onDismissUpdateFailure: () -> Unit = {},
     onOpenSettingsSheet: () -> Unit,
     onOpenSmartSearch: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -561,6 +567,17 @@ fun InboxScreen(
                             )
                         }
                     }
+                    item(key = "app_update_card") {
+                        InboxUpdateCard(
+                            status = uiState.updateStatus,
+                            installedVersionName = uiState.installedAppInfo?.versionName ?: "1.0",
+                            onUpdateNow = onStartUpdateDownload,
+                            onLater = onSnoozeUpdateLater,
+                            onCancelDownload = onCancelUpdateDownload,
+                            onInstallPrepared = onInstallPreparedUpdate,
+                            onDismissError = onDismissUpdateFailure
+                        )
+                    }
                     if (uiState.archivedCount > 0) {
                         item(key = "archived_entry_row") {
                             ArchivedEntryRow(
@@ -638,6 +655,19 @@ fun InboxScreen(
                                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
                             )
                         }
+                    }
+
+                    item(key = "app_update_card") {
+                        InboxUpdateCard(
+                            status = uiState.updateStatus,
+                            installedVersionName = uiState.installedAppInfo?.versionName ?: "1.0",
+                            onUpdateNow = onStartUpdateDownload,
+                            onLater = onSnoozeUpdateLater,
+                            onCancelDownload = onCancelUpdateDownload,
+                            onInstallPrepared = onInstallPreparedUpdate,
+                            onDismissError = onDismissUpdateFailure,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                        )
                     }
 
                     if (uiState.archivedCount > 0) {
