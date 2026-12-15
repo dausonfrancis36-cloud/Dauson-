@@ -17,7 +17,8 @@ data class ConversationManagementPrefs(
     val pinnedKeys: Set<String> = emptySet(),
     val archivedKeys: Set<String> = emptySet(),
     val manualUnreadKeys: Set<String> = emptySet(),
-    val mutedUntilByKey: Map<String, Long> = emptyMap()
+    val mutedUntilByKey: Map<String, Long> = emptyMap(),
+    val localReadUntilByKey: Map<String, Long> = emptyMap()
 ) {
     companion object {
         const val MUTE_INDEFINITELY_MILLIS = Long.MAX_VALUE

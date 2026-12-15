@@ -3,6 +3,8 @@ package com.example.domain.search
 import com.example.data.sms.ContactsDataSource
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.ContactInfo
+import com.example.domain.model.ConversationKeyHelper
+import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageProtocol
 import com.example.domain.model.MessageType
@@ -26,7 +28,8 @@ object SmartSearchEngine {
         messages: List<SmsMessage>,
         contacts: List<ContactInfo>,
         criteria: SearchCriteria,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        conversationManagement: ConversationManagementPrefs = ConversationManagementPrefs()
     ): SmartSearchOutput {
         if (!criteria.isActive) {
             return SmartSearchOutput()
@@ -74,6 +77,7 @@ object SmartSearchEngine {
         val directMatches = mutableListOf<SmartSearchResult>()
         val contactOnlyThreadsSeen = HashSet<String>()
         val threadsWithDirectMatch = HashSet<String>()
+        val latestSeenConversationKeys = HashSet<String>()
 
         for (msg in orderedMessages) {
             if (!matchesProtocol(msg.protocol, criteria.protocolFilter)) continue
@@ -84,6 +88,8 @@ object SmartSearchEngine {
             val contact = contactMap[normalizedAddr]
             val formattedAddr = ContactsDataSource.formatDisplayNumber(msg.address)
             val threadKey = if (msg.threadId > 0L) "t_${msg.threadId}" else "a_$normalizedAddr"
+            val convKey = ConversationKeyHelper.keyFor(msg.address, msg.threadId)
+            val isLatestInConversation = latestSeenConversationKeys.add(convKey)
 
             val matchOutcome = if (rawQuery.isEmpty()) {
                 MatchEvaluation(SearchMatchField.FILTER_ONLY, score = 10, matchedAttachmentLabel = firstAttachmentLabel(msg))
@@ -115,6 +121,11 @@ object SmartSearchEngine {
                 query = rawQuery
             )
 
+            val readUntil = conversationManagement.localReadUntilByKey[convKey] ?: 0L
+            val isCarrierUnread = !msg.isRead && !msg.type.isOutgoing && msg.timestamp > readUntil
+            val isManualUnread = isLatestInConversation && convKey in conversationManagement.manualUnreadKeys
+            val isUnread = isCarrierUnread || isManualUnread
+
             val uniqueKey = "${msg.protocol.name}_${msg.id}_${msg.localTag.orEmpty()}"
             directMatches.add(
                 SmartSearchResult(
@@ -133,7 +144,8 @@ object SmartSearchEngine {
                     isOutgoing = msg.type.isOutgoing,
                     attachments = msg.attachments,
                     matchField = matchOutcome.field,
-                    matchedAttachmentLabel = matchOutcome.matchedAttachmentLabel
+                    matchedAttachmentLabel = matchOutcome.matchedAttachmentLabel,
+                    isUnread = isUnread
                 )
             )
             if (directMatches.size >= MAX_RESULTS) break

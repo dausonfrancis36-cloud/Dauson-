@@ -51,6 +51,7 @@ data class InboxUiState(
     val isLoading: Boolean = false,
     val syncError: String? = null,
     val showDefaultSmsBanner: Boolean = false,
+    val showNotificationBanner: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences()
 ) {
@@ -81,6 +82,7 @@ class InboxViewModel(
         _selectedKeys,
         preferencesRepository.conversationManagement,
         preferencesRepository.isDefaultSmsBannerDismissed,
+        preferencesRepository.isNotificationBannerDismissed,
         preferencesRepository.themeMode,
         preferencesRepository.chatAppearance
     ) { values ->
@@ -97,9 +99,10 @@ class InboxViewModel(
         @Suppress("UNCHECKED_CAST")
         val selectedKeys = values[8] as Set<String>
         val mgmtPrefs = values[9] as ConversationManagementPrefs
-        val bannerDismissed = values[10] as Boolean
-        val themeMode = values[11] as ThemeMode
-        val chatAppearance = values[12] as ChatAppearancePreferences
+        val defaultBannerDismissed = values[10] as Boolean
+        val notificationBannerDismissed = values[11] as Boolean
+        val themeMode = values[12] as ThemeMode
+        val chatAppearance = values[13] as ChatAppearancePreferences
 
         val partitioned = ConversationStateManager.applyAndPartition(
             baseConversations = allConversations,
@@ -171,14 +174,19 @@ class InboxViewModel(
             cellularStatus = cellular,
             isLoading = loading,
             syncError = syncError,
-            showDefaultSmsBanner = perms.hasCoreSmsPermissions && !perms.isDefaultSmsApp && !bannerDismissed,
+            showDefaultSmsBanner = perms.hasCoreSmsPermissions && !perms.isDefaultSmsApp && !defaultBannerDismissed,
+            showNotificationBanner = perms.hasCoreSmsPermissions && !perms.hasPostNotifications && !notificationBannerDismissed,
             themeMode = themeMode,
             chatAppearance = chatAppearance
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = InboxUiState()
+        started = SharingStarted.Eagerly,
+        initialValue = InboxUiState(
+            permissions = smsRepository.permissions.value,
+            cellularStatus = smsRepository.cellularStatus.value,
+            isLoading = smsRepository.isLoading.value
+        )
     )
 
     fun onSearchQueryChanged(query: String) {
@@ -190,6 +198,8 @@ class InboxViewModel(
     }
 
     fun onPermissionsUpdated() {
+        smsRepository.refreshPermissionSnapshot()
+        smsRepository.refreshCellularStatus()
         viewModelScope.launch {
             smsRepository.refreshAll()
         }
@@ -269,26 +279,21 @@ class InboxViewModel(
         if (conversations.isEmpty()) return
         viewModelScope.launch {
             val isDefault = uiState.value.permissions.isDefaultSmsApp
-            val keys = conversations.map { it.conversationKey }
-            preferencesRepository.setManualUnread(keys, unread = false)
+            val fallbackNow = System.currentTimeMillis()
+            val readUntilByKey = conversations.associate { conv ->
+                val watermark = if (conv.latestTimestamp > 0L) conv.latestTimestamp else fallbackNow
+                conv.conversationKey to watermark
+            }
+            preferencesRepository.markConversationsReadLocally(readUntilByKey)
 
-            var needsDefaultSmsAppForSystem = false
             conversations.forEach { conv ->
-                if (conv.threadId > 0L && conv.unreadCount > 0) {
-                    if (isDefault) {
-                        smsRepository.markThreadAsRead(conv.threadId)
-                    } else {
-                        needsDefaultSmsAppForSystem = true
-                    }
+                if (conv.threadId > 0L && conv.unreadCount > 0 && isDefault) {
+                    smsRepository.markThreadAsRead(conv.threadId)
                 }
             }
             clearSelection()
             _events.tryEmit(
-                if (needsDefaultSmsAppForSystem) {
-                    "Cleared local unread markers. Set Dauson SMS as default to clear carrier unread counts."
-                } else {
-                    if (conversations.size == 1) "Marked as read" else "Marked ${conversations.size} as read"
-                }
+                if (conversations.size == 1) "Marked as read" else "Marked ${conversations.size} as read"
             )
         }
     }
@@ -372,6 +377,12 @@ class InboxViewModel(
     fun dismissDefaultSmsBanner() {
         viewModelScope.launch {
             preferencesRepository.setDefaultSmsBannerDismissed(true)
+        }
+    }
+
+    fun dismissNotificationBanner() {
+        viewModelScope.launch {
+            preferencesRepository.setNotificationBannerDismissed(true)
         }
     }
 

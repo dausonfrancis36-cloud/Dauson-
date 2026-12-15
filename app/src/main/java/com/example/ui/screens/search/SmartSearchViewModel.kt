@@ -14,6 +14,7 @@ import com.example.domain.model.SmartSearchOutput
 import com.example.domain.model.SmartSearchResult
 import com.example.domain.search.SmartSearchEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +43,7 @@ data class SmartSearchUiState(
             results.isEmpty() && matchingContacts.isEmpty()
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class SmartSearchViewModel(
     private val smsRepository: SmsRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -52,16 +53,24 @@ class SmartSearchViewModel(
     private val _criteria = MutableStateFlow(SearchCriteria(query = initialQuery))
     private val _isComputing = MutableStateFlow(false)
 
+    private data class SearchInputs(
+        val messages: List<com.example.domain.model.SmsMessage>,
+        val contacts: List<ContactInfo>,
+        val criteria: SearchCriteria,
+        val conversationManagement: com.example.domain.model.ConversationManagementPrefs
+    )
+
     private val searchResultsFlow = combine(
         smsRepository.allMessages,
         smsRepository.contacts,
         _criteria
             .debounce(90L)
-            .distinctUntilChanged()
-    ) { messages, contacts, criteria ->
-        Triple(messages, contacts, criteria)
-    }.mapLatest { (messages, contacts, criteria) ->
-        if (!criteria.isActive) {
+            .distinctUntilChanged(),
+        preferencesRepository.conversationManagement
+    ) { messages, contacts, criteria, mgmtPrefs ->
+        SearchInputs(messages, contacts, criteria, mgmtPrefs)
+    }.mapLatest { inputs ->
+        if (!inputs.criteria.isActive) {
             _isComputing.value = false
             SmartSearchOutput()
         } else {
@@ -69,9 +78,10 @@ class SmartSearchViewModel(
             try {
                 withContext(Dispatchers.Default) {
                     SmartSearchEngine.search(
-                        messages = messages,
-                        contacts = contacts,
-                        criteria = criteria
+                        messages = inputs.messages,
+                        contacts = inputs.contacts,
+                        criteria = inputs.criteria,
+                        conversationManagement = inputs.conversationManagement
                     )
                 }
             } finally {

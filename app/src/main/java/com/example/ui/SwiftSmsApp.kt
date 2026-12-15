@@ -160,6 +160,14 @@ fun SwiftSmsApp(
         Unit
     }
 
+    val requestNotifications = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            singlePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            inboxViewModel.onPermissionsUpdated()
+        }
+    }
+
     val requestDefaultSms = {
         DefaultSmsHelper.createRequestDefaultSmsIntent(context)?.let { intent ->
             runCatching { defaultSmsLauncher.launch(intent) }
@@ -358,6 +366,8 @@ fun SwiftSmsApp(
                                 onOpenAppSettings = openAppSettings,
                                 onRequestDefaultSms = requestDefaultSms,
                                 onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                                onRequestNotifications = requestNotifications,
+                                onDismissNotificationBanner = inboxViewModel::dismissNotificationBanner,
                                 onOpenSettingsSheet = {
                                     settingsInitialTab = SettingsTab.GENERAL
                                     showSettingsSheet = true
@@ -569,6 +579,8 @@ fun SwiftSmsApp(
                             onOpenAppSettings = openAppSettings,
                             onRequestDefaultSms = requestDefaultSms,
                             onDismissDefaultSmsBanner = inboxViewModel::dismissDefaultSmsBanner,
+                            onRequestNotifications = requestNotifications,
+                            onDismissNotificationBanner = inboxViewModel::dismissNotificationBanner,
                             onOpenSettingsSheet = {
                                 settingsInitialTab = SettingsTab.GENERAL
                                 showSettingsSheet = true
@@ -777,6 +789,10 @@ fun SwiftSmsApp(
                     onRequestSmsPermissions = {
                         showSettingsSheet = false
                         multiPermissionLauncher.launch(coreSmsPermissions)
+                    },
+                    onRequestNotificationPermission = {
+                        showSettingsSheet = false
+                        requestNotifications()
                     },
                     onRequestContactsPermission = {
                         showSettingsSheet = false

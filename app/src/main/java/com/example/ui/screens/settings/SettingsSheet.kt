@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PermContactCalendar
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
@@ -83,6 +84,7 @@ fun SettingsSheet(
     onApplyChatAppearance: (ChatAppearancePreferences) -> Unit,
     onRequestDefaultSms: () -> Unit,
     onRequestSmsPermissions: () -> Unit,
+    onRequestNotificationPermission: () -> Unit = {},
     onRequestContactsPermission: () -> Unit,
     onRequestPhoneStatePermission: () -> Unit,
     onDismiss: () -> Unit
@@ -374,6 +376,22 @@ fun SettingsSheet(
                         actionLabel = "Grant",
                         actionTag = "settings_grant_sms",
                         onActionClick = onRequestSmsPermissions
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    SettingsStatusRow(
+                        icon = Icons.Rounded.NotificationsActive,
+                        title = "Message Notifications",
+                        subtitle = if (permissions.hasPostNotifications) {
+                            "Incoming message alerts enabled"
+                        } else {
+                            "Allow alerts when new messages arrive"
+                        },
+                        isGranted = permissions.hasPostNotifications,
+                        actionLabel = "Allow",
+                        actionTag = "settings_grant_notifications",
+                        onActionClick = onRequestNotificationPermission
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))

@@ -85,6 +85,7 @@ import com.example.ui.components.DefaultSmsBanner
 import com.example.ui.components.DeleteConversationDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MuteConversationDialog
+import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.PermissionGateView
 import com.example.ui.util.ClipboardHelper
 import kotlinx.coroutines.flow.Flow
@@ -118,6 +119,8 @@ fun InboxScreen(
     onOpenAppSettings: () -> Unit,
     onRequestDefaultSms: () -> Unit,
     onDismissDefaultSmsBanner: () -> Unit,
+    onRequestNotifications: () -> Unit = {},
+    onDismissNotificationBanner: () -> Unit = {},
     onOpenSettingsSheet: () -> Unit,
     onOpenSmartSearch: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -550,6 +553,14 @@ fun InboxScreen(
                             )
                         }
                     }
+                    if (uiState.showNotificationBanner) {
+                        item(key = "notification_permission_banner") {
+                            NotificationPermissionBanner(
+                                onAllowClick = onRequestNotifications,
+                                onDismissClick = onDismissNotificationBanner
+                            )
+                        }
+                    }
                     if (uiState.archivedCount > 0) {
                         item(key = "archived_entry_row") {
                             ArchivedEntryRow(
@@ -614,6 +625,16 @@ fun InboxScreen(
                             DefaultSmsBanner(
                                 onSetDefaultClick = onRequestDefaultSms,
                                 onDismissClick = onDismissDefaultSmsBanner,
+                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (uiState.showNotificationBanner) {
+                        item(key = "notification_permission_banner") {
+                            NotificationPermissionBanner(
+                                onAllowClick = onRequestNotifications,
+                                onDismissClick = onDismissNotificationBanner,
                                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
                             )
                         }

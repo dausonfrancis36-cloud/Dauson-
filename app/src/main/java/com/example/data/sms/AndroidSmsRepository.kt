@@ -140,13 +140,20 @@ class AndroidSmsRepository(
             perm
         ) == PackageManager.PERMISSION_GRANTED
 
+        val hasPostNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            granted(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+
         return PermissionSnapshot(
             hasReadSms = granted(Manifest.permission.READ_SMS),
             hasSendSms = granted(Manifest.permission.SEND_SMS),
             hasReceiveSms = granted(Manifest.permission.RECEIVE_SMS),
             hasReadContacts = granted(Manifest.permission.READ_CONTACTS),
             hasReadPhoneState = granted(Manifest.permission.READ_PHONE_STATE),
-            isDefaultSmsApp = DefaultSmsHelper.isDefaultSmsApp(context)
+            isDefaultSmsApp = DefaultSmsHelper.isDefaultSmsApp(context),
+            hasPostNotifications = hasPostNotifications
         )
     }
 

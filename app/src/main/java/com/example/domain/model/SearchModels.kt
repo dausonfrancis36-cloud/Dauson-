@@ -69,7 +69,8 @@ data class SmartSearchResult(
     val isOutgoing: Boolean,
     val attachments: List<MessageAttachment>,
     val matchField: SearchMatchField,
-    val matchedAttachmentLabel: String? = null
+    val matchedAttachmentLabel: String? = null,
+    val isUnread: Boolean = false
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress.ifBlank { address }

@@ -50,9 +50,16 @@ object ConversationStateManager {
             val isMuted = muteExpiry != null &&
                 (muteExpiry == ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS || muteExpiry > nowMillis)
             val isManualUnread = key in prefs.manualUnreadKeys
+            val readUntil = prefs.localReadUntilByKey[key] ?: 0L
+            val effectiveUnreadCount = if (conv.unreadCount > 0 && readUntil >= conv.latestTimestamp) {
+                0
+            } else {
+                conv.unreadCount
+            }
 
             enriched.add(
                 conv.copy(
+                    unreadCount = effectiveUnreadCount,
                     isPinned = isPinned,
                     isArchived = isArchived,
                     isMuted = isMuted,

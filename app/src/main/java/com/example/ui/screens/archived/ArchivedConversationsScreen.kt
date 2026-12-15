@@ -158,7 +158,7 @@ fun ArchivedConversationsScreen(
                 Column(modifier = Modifier.statusBarsPadding()) {
                     if (inSelectionMode) {
                         val allMuted = selectedArchived.all { it.isMuted }
-                        val allUnread = selectedArchived.all { it.hasUnread }
+                        val anyUnread = selectedArchived.any { it.hasUnread }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -245,7 +245,7 @@ fun ArchivedConversationsScreen(
                                             onSelectAllArchived()
                                         }
                                     )
-                                    if (allUnread) {
+                                    if (anyUnread) {
                                         DropdownMenuItem(
                                             text = { Text("Mark as read") },
                                             leadingIcon = { Icon(Icons.Outlined.MarkChatRead, null) },
@@ -254,16 +254,15 @@ fun ArchivedConversationsScreen(
                                                 onMarkConversationsRead(selectedArchived)
                                             }
                                         )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("Mark as unread") },
-                                            leadingIcon = { Icon(Icons.Outlined.MarkChatUnread, null) },
-                                            onClick = {
-                                                showBulkMenu = false
-                                                onMarkConversationsUnread(selectedArchived.map { it.conversationKey }.toSet())
-                                            }
-                                        )
                                     }
+                                    DropdownMenuItem(
+                                        text = { Text("Mark as unread") },
+                                        leadingIcon = { Icon(Icons.Outlined.MarkChatUnread, null) },
+                                        onClick = {
+                                            showBulkMenu = false
+                                            onMarkConversationsUnread(selectedArchived.map { it.conversationKey }.toSet())
+                                        }
+                                    )
                                 }
                             }
                         }

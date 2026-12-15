@@ -32,4 +32,7 @@
     <string name="no_contacts_found">No matching contacts on this device</string>
     <string name="notification_channel_sms">Incoming SMS</string>
     <string name="notification_channel_sms_desc">Notifications for new incoming text messages</string>
+    <string name="notification_banner_title">Turn on message notifications</string>
+    <string name="notification_banner_body">Allow notifications so incoming SMS and MMS alerts appear right away.</string>
+    <string name="allow_notifications">Allow</string>
 </resources>

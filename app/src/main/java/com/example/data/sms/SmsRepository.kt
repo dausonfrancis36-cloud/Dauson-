@@ -15,7 +15,8 @@ data class PermissionSnapshot(
     val hasReceiveSms: Boolean,
     val hasReadContacts: Boolean,
     val hasReadPhoneState: Boolean,
-    val isDefaultSmsApp: Boolean
+    val isDefaultSmsApp: Boolean,
+    val hasPostNotifications: Boolean = true
 ) {
     val hasCoreSmsPermissions: Boolean
         get() = hasReadSms && hasSendSms && hasReceiveSms

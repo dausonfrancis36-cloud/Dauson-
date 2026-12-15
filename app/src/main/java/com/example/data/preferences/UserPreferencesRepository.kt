@@ -40,6 +40,7 @@ class UserPreferencesRepository(private val context: Context) {
         val MESSAGE_SPACING = stringPreferencesKey("message_spacing")
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
         val DEFAULT_SMS_BANNER_DISMISSED = booleanPreferencesKey("default_sms_banner_dismissed")
+        val NOTIFICATION_BANNER_DISMISSED = booleanPreferencesKey("notification_banner_dismissed")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         val CONVERSATION_MANAGEMENT_JSON = stringPreferencesKey("conversation_management_json")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
@@ -72,6 +73,10 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[Keys.DEFAULT_SMS_BANNER_DISMISSED] ?: false
     }
 
+    val isNotificationBannerDismissed: Flow<Boolean> = context.swiftSmsDataStore.data.map { prefs ->
+        prefs[Keys.NOTIFICATION_BANNER_DISMISSED] ?: false
+    }
+
     val recentSearches: Flow<List<String>> = context.swiftSmsDataStore.data.map { prefs ->
         decodeHistoryList(prefs[Keys.RECENT_SEARCHES_JSON])
     }
@@ -102,6 +107,12 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setDefaultSmsBannerDismissed(dismissed: Boolean) {
         context.swiftSmsDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_SMS_BANNER_DISMISSED] = dismissed
+        }
+    }
+
+    suspend fun setNotificationBannerDismissed(dismissed: Boolean) {
+        context.swiftSmsDataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_BANNER_DISMISSED] = dismissed
         }
     }
 
@@ -184,6 +195,24 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun markConversationsReadLocally(readUntilByKey: Map<String, Long>) {
+        if (readUntilByKey.isEmpty()) return
+        val keySet = readUntilByKey.keys
+        editConversationManagement { current ->
+            val updatedReadUntil = current.localReadUntilByKey.toMutableMap()
+            readUntilByKey.forEach { (key, timestamp) ->
+                if (key.isNotBlank() && timestamp > 0L) {
+                    val prev = updatedReadUntil[key] ?: 0L
+                    updatedReadUntil[key] = maxOf(prev, timestamp)
+                }
+            }
+            current.copy(
+                manualUnreadKeys = current.manualUnreadKeys - keySet,
+                localReadUntilByKey = updatedReadUntil
+            )
+        }
+    }
+
     suspend fun muteConversations(keys: Collection<String>, mutedUntilMillis: Long) {
         if (keys.isEmpty()) return
         editConversationManagement { current ->
@@ -210,7 +239,8 @@ class UserPreferencesRepository(private val context: Context) {
                 pinnedKeys = current.pinnedKeys - keySet,
                 archivedKeys = current.archivedKeys - keySet,
                 manualUnreadKeys = current.manualUnreadKeys - keySet,
-                mutedUntilByKey = current.mutedUntilByKey - keySet
+                mutedUntilByKey = current.mutedUntilByKey - keySet,
+                localReadUntilByKey = current.localReadUntilByKey - keySet
             )
         }
     }
@@ -218,7 +248,7 @@ class UserPreferencesRepository(private val context: Context) {
     /**
      * Handles incoming SMS/MMS arrival policy:
      * 1. Automatically unarchives the thread so incoming replies are never missed.
-     * 2. Clears redundant manual-unread marker now that a real unread message arrived.
+     * 2. Clears redundant manual-unread marker and local read watermark so the new message shows unread.
      * 3. Prunes any expired mute timestamps and returns whether notifications should be muted.
      */
     suspend fun onIncomingMessageForConversation(address: String, threadId: Long): Boolean {
@@ -232,7 +262,8 @@ class UserPreferencesRepository(private val context: Context) {
             val updated = current.copy(
                 archivedKeys = current.archivedKeys - key,
                 manualUnreadKeys = current.manualUnreadKeys - key,
-                mutedUntilByKey = activeMutes
+                mutedUntilByKey = activeMutes,
+                localReadUntilByKey = current.localReadUntilByKey - key
             )
             isMutedNow = ConversationStateManager.isMutedAt(updated, key, now)
             updated
@@ -254,7 +285,8 @@ class UserPreferencesRepository(private val context: Context) {
             if (cleaned.pinnedKeys.isEmpty() &&
                 cleaned.archivedKeys.isEmpty() &&
                 cleaned.manualUnreadKeys.isEmpty() &&
-                cleaned.mutedUntilByKey.isEmpty()
+                cleaned.mutedUntilByKey.isEmpty() &&
+                cleaned.localReadUntilByKey.isEmpty()
             ) {
                 prefs.remove(Keys.CONVERSATION_MANAGEMENT_JSON)
             } else {
@@ -286,25 +318,31 @@ class UserPreferencesRepository(private val context: Context) {
             val archived = decodeStringSet(obj.optJSONArray("archived"))
             val manualUnread = decodeStringSet(obj.optJSONArray("manual_unread"))
             val mutesObj = obj.optJSONObject("muted_until")
-            val mutedUntil = buildMap {
-                if (mutesObj != null) {
-                    val keysIter = mutesObj.keys()
-                    while (keysIter.hasNext()) {
-                        val k = keysIter.next()
-                        val v = mutesObj.optLong(k, 0L)
-                        if (k.isNotBlank() && v > 0L) {
-                            put(k, v)
-                        }
-                    }
-                }
-            }
+            val mutedUntil = decodeLongMap(mutesObj)
+            val readUntilObj = obj.optJSONObject("local_read_until")
+            val localReadUntil = decodeLongMap(readUntilObj)
             ConversationManagementPrefs(
                 pinnedKeys = pinned,
                 archivedKeys = archived,
                 manualUnreadKeys = manualUnread,
-                mutedUntilByKey = mutedUntil
+                mutedUntilByKey = mutedUntil,
+                localReadUntilByKey = localReadUntil
             )
         }.getOrDefault(ConversationManagementPrefs())
+    }
+
+    private fun decodeLongMap(obj: org.json.JSONObject?): Map<String, Long> {
+        if (obj == null) return emptyMap()
+        return buildMap {
+            val keysIter = obj.keys()
+            while (keysIter.hasNext()) {
+                val k = keysIter.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v > 0L) {
+                    put(k, v)
+                }
+            }
+        }
     }
 
     private fun encodeConversationManagement(prefs: ConversationManagementPrefs): String {
@@ -317,6 +355,11 @@ class UserPreferencesRepository(private val context: Context) {
             mutesObj.put(key, until)
         }
         obj.put("muted_until", mutesObj)
+        val readUntilObj = org.json.JSONObject()
+        prefs.localReadUntilByKey.forEach { (key, ts) ->
+            readUntilObj.put(key, ts)
+        }
+        obj.put("local_read_until", readUntilObj)
         return obj.toString()
     }
 

@@ -201,12 +201,14 @@ fun ConversationListItem(
                         Text(
                             text = conversation.displayTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold
+                                fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Normal
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("conversation_title_${conversation.threadId}")
                         )
 
                         Spacer(modifier = Modifier.width(6.dp))
@@ -234,13 +236,14 @@ fun ConversationListItem(
                             Text(
                                 text = TimestampFormatter.formatConversationTime(conversation.latestTimestamp),
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Normal
                                 ),
                                 color = if (hasUnread) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                },
+                                modifier = Modifier.testTag("conversation_time_${conversation.threadId}")
                             )
                         }
                     }
@@ -281,14 +284,17 @@ fun ConversationListItem(
                             },
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("conversation_preview_${conversation.threadId}")
                         )
 
                         if (hasUnread) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("conversation_unread_badge_${conversation.threadId}")
                             ) {
                                 Text(
                                     text = when {
@@ -341,24 +347,24 @@ fun ConversationListItem(
                 }
             )
             if (hasUnread) {
-                if (isDefaultSmsApp || conversation.isMarkedUnread) {
-                    DropdownMenuItem(
-                        text = { Text("Mark as read") },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.MarkChatRead, contentDescription = null)
-                        },
-                        onClick = {
-                            showMenu = false
-                            onMarkRead()
-                        }
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text("Mark as read") },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.MarkChatRead, contentDescription = null)
+                    },
+                    modifier = Modifier.testTag("conversation_menu_mark_read_${conversation.threadId}"),
+                    onClick = {
+                        showMenu = false
+                        onMarkRead()
+                    }
+                )
             } else {
                 DropdownMenuItem(
                     text = { Text("Mark as unread") },
                     leadingIcon = {
                         Icon(Icons.Outlined.MarkChatUnread, contentDescription = null)
                     },
+                    modifier = Modifier.testTag("conversation_menu_mark_unread_${conversation.threadId}"),
                     onClick = {
                         showMenu = false
                         onMarkUnread()

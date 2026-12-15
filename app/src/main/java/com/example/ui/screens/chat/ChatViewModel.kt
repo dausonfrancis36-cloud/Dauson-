@@ -83,6 +83,10 @@ class ChatViewModel(
 
     private val draftKey = ContactsDataSource.normalizePhoneKey(address).ifBlank { address }
     private val conversationKey = ConversationKeyHelper.keyFor(address, initialThreadId)
+    @Volatile
+    private var isMarkingUnreadAndExiting = false
+    @Volatile
+    private var lastMarkedLocalReadTimestamp = 0L
 
     init {
         viewModelScope.launch {
@@ -101,11 +105,26 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             smsRepository.observeMessages(initialThreadId, address).collect { list ->
-                val unreadThreadId = list.lastOrNull {
-                    !it.isRead && it.type == MessageType.INBOX && it.threadId > 0L
-                }?.threadId
-                if (unreadThreadId != null) {
-                    smsRepository.markThreadAsRead(unreadThreadId)
+                if (isMarkingUnreadAndExiting) return@collect
+                val resolvedThreadId = list.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
+                val resolvedKey = ConversationKeyHelper.keyFor(address, resolvedThreadId)
+                val unreadIncoming = list.filter { !it.isRead && it.type == MessageType.INBOX }
+                val latestMessageTs = list.maxOfOrNull { it.timestamp } ?: 0L
+                val maxUnreadTs = unreadIncoming.maxOfOrNull { it.timestamp } ?: 0L
+
+                if (unreadIncoming.isNotEmpty() && maxUnreadTs > lastMarkedLocalReadTimestamp) {
+                    val watermark = maxOf(latestMessageTs, maxUnreadTs)
+                    lastMarkedLocalReadTimestamp = watermark
+                    preferencesRepository.markConversationsReadLocally(
+                        buildMap {
+                            put(conversationKey, watermark)
+                            put(resolvedKey, watermark)
+                        }
+                    )
+                    val unreadThreadId = unreadIncoming.lastOrNull { it.threadId > 0L }?.threadId
+                    if (unreadThreadId != null) {
+                        smsRepository.markThreadAsRead(unreadThreadId)
+                    }
                 }
             }
         }
@@ -418,9 +437,11 @@ class ChatViewModel(
     }
 
     fun markAsUnread(onMarked: () -> Unit) {
-        val key = uiState.value.conversationKey
+        val state = uiState.value
+        val keys = listOf(conversationKey, state.conversationKey).distinct()
+        isMarkingUnreadAndExiting = true
         viewModelScope.launch {
-            preferencesRepository.setManualUnread(listOf(key), unread = true)
+            preferencesRepository.setManualUnread(keys, unread = true)
             onMarked()
         }
     }
