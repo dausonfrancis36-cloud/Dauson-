@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.telephony.SmsMessage as AndroidSmsMessage
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,8 +55,10 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.DropdownMenu
@@ -88,6 +91,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -103,6 +107,7 @@ import com.example.ui.components.AvatarBadge
 import com.example.ui.components.CellularWarningBanner
 import com.example.ui.components.ChatAttachmentMenuSheet
 import com.example.ui.components.DeleteConversationDialog
+import com.example.ui.components.DeleteMessagesDialog
 import com.example.ui.components.LocationShareDialog
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.MuteConversationDialog
@@ -140,6 +145,11 @@ fun ChatScreen(
     onAddAttachment: (MessageAttachment) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onAttachmentEvent: (String) -> Unit = {},
+    onEnterMessageSelection: (SmsMessage) -> Unit = {},
+    onToggleMessageSelection: (SmsMessage) -> Unit = {},
+    onSelectAllMessages: () -> Unit = {},
+    onClearMessageSelection: () -> Unit = {},
+    onDeleteSelectedMessages: () -> Unit = {},
     highlightMessageKey: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -153,6 +163,7 @@ fun ChatScreen(
     val swiftColors = LocalSwiftSmsColors.current
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteMessagesConfirm by remember { mutableStateOf(false) }
     var showMuteDialog by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
@@ -160,6 +171,15 @@ fun ChatScreen(
     var detectedLatLng by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var isLoadingLocation by remember { mutableStateOf(false) }
     var locationError by remember { mutableStateOf<String?>(null) }
+
+    val selectedMessages = remember(uiState.messages, uiState.selectedMessageKeys) {
+        uiState.messages.filter { it.selectionKey in uiState.selectedMessageKeys }
+    }
+    val inMessageSelectionMode = selectedMessages.isNotEmpty()
+
+    BackHandler(enabled = inMessageSelectionMode) {
+        onClearMessageSelection()
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -352,6 +372,21 @@ fun ChatScreen(
         )
     }
 
+    if (showDeleteMessagesConfirm && selectedMessages.isNotEmpty()) {
+        val localOnly = selectedMessages.all { it.id <= 0L && !it.localTag.isNullOrBlank() }
+        DeleteMessagesDialog(
+            selectedCount = selectedMessages.size,
+            isDefaultSmsApp = uiState.isDefaultSmsApp,
+            hasLocalOnlyOnly = localOnly,
+            onConfirm = {
+                showDeleteMessagesConfirm = false
+                onDeleteSelectedMessages()
+            },
+            onRequestDefaultSms = onRequestDefaultSms,
+            onDismiss = { showDeleteMessagesConfirm = false }
+        )
+    }
+
     if (showMuteDialog) {
         MuteConversationDialog(
             title = uiState.displayTitle,
@@ -407,11 +442,91 @@ fun ChatScreen(
         },
         topBar = {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 1.dp,
+                color = if (inMessageSelectionMode) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                tonalElevation = if (inMessageSelectionMode) 2.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.statusBarsPadding()) {
+                    if (inMessageSelectionMode) {
+                        val copyableText = selectedMessages
+                            .mapNotNull { it.body.trim().takeIf { b -> b.isNotEmpty() } }
+                            .joinToString("\n\n")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onClearMessageSelection,
+                                modifier = Modifier.testTag("chat_selection_close")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel selection"
+                                )
+                            }
+                            Text(
+                                text = "${selectedMessages.size} selected",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chat_selected_count"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = onSelectAllMessages,
+                                modifier = Modifier.testTag("chat_selection_select_all")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SelectAll,
+                                    contentDescription = "Select all messages"
+                                )
+                            }
+                            if (copyableText.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        ClipboardHelper.copyText(
+                                            context = context,
+                                            label = "SMS messages",
+                                            text = copyableText
+                                        )
+                                        onClearMessageSelection()
+                                        scope.launch {
+                                            val label = if (selectedMessages.size == 1) {
+                                                "Message copied"
+                                            } else {
+                                                "Copied ${selectedMessages.size} messages"
+                                            }
+                                            snackbarHostState.showSnackbar(label)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("chat_selection_copy")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy selected"
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showDeleteMessagesConfirm = true },
+                                modifier = Modifier.testTag("chat_selection_delete")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete selected messages",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    } else {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -601,6 +716,18 @@ fun ChatScreen(
                                         }
                                     }
                                 )
+                                if (uiState.messages.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Select messages") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.SelectAll, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onEnterMessageSelection(uiState.messages.last())
+                                        }
+                                    )
+                                }
                                 if (uiState.threadId > 0L) {
                                     DropdownMenuItem(
                                         text = {
@@ -625,6 +752,7 @@ fun ChatScreen(
                             }
                         }
                     }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     if (uiState.cellularStatus.readiness != CellularReadiness.READY) {
                         CellularWarningBanner(
@@ -636,26 +764,28 @@ fun ChatScreen(
             }
         },
         bottomBar = {
-            val hasAttachments = uiState.pendingAttachments.isNotEmpty()
-            val hasUnsupported = uiState.pendingAttachments.any { !it.canSendOverMms }
-            ChatComposerBar(
-                inputText = uiState.inputText,
-                pendingAttachments = uiState.pendingAttachments,
-                isSending = uiState.isSending,
-                canSend = uiState.hasSendPermission &&
-                    !hasUnsupported &&
-                    (uiState.inputText.isNotBlank() || hasAttachments) &&
-                    uiState.cellularStatus.canAttemptSend,
-                availableSims = uiState.availableSims,
-                selectedSimId = uiState.selectedSimId,
-                validationError = uiState.validationError,
-                onAttachClick = { showAttachmentMenu = true },
-                onRemoveAttachment = onRemoveAttachment,
-                onShareExternal = { att -> shareAttachmentViaChooser(context, att) },
-                onInputChanged = onInputChanged,
-                onSimSelected = onSimSelected,
-                onSendClick = onSendClick
-            )
+            if (!inMessageSelectionMode) {
+                val hasAttachments = uiState.pendingAttachments.isNotEmpty()
+                val hasUnsupported = uiState.pendingAttachments.any { !it.canSendOverMms }
+                ChatComposerBar(
+                    inputText = uiState.inputText,
+                    pendingAttachments = uiState.pendingAttachments,
+                    isSending = uiState.isSending,
+                    canSend = uiState.hasSendPermission &&
+                        !hasUnsupported &&
+                        (uiState.inputText.isNotBlank() || hasAttachments) &&
+                        uiState.cellularStatus.canAttemptSend,
+                    availableSims = uiState.availableSims,
+                    selectedSimId = uiState.selectedSimId,
+                    validationError = uiState.validationError,
+                    onAttachClick = { showAttachmentMenu = true },
+                    onRemoveAttachment = onRemoveAttachment,
+                    onShareExternal = { att -> shareAttachmentViaChooser(context, att) },
+                    onInputChanged = onInputChanged,
+                    onSimSelected = onSimSelected,
+                    onSendClick = onSendClick
+                )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -746,6 +876,10 @@ fun ChatScreen(
                             isLastInGroup = isLastInGroup,
                             canDelete = uiState.isDefaultSmsApp,
                             isSearchHighlighted = activeHighlightKey == msgKey,
+                            selectionMode = inMessageSelectionMode,
+                            isSelected = message.selectionKey in uiState.selectedMessageKeys,
+                            onEnterSelection = { onEnterMessageSelection(message) },
+                            onToggleSelect = { onToggleMessageSelection(message) },
                             onCopy = {
                                 ClipboardHelper.copyText(
                                     context = context,

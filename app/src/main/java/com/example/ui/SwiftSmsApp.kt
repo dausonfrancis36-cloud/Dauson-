@@ -126,6 +126,7 @@ fun SwiftSmsApp(
             add(Manifest.permission.READ_SMS)
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -462,6 +463,11 @@ fun SwiftSmsApp(
                                     onAddAttachment = chatViewModel::addAttachment,
                                     onRemoveAttachment = chatViewModel::removeAttachment,
                                     onAttachmentEvent = chatViewModel::notifyEvent,
+                                    onEnterMessageSelection = chatViewModel::enterMessageSelection,
+                                    onToggleMessageSelection = chatViewModel::toggleMessageSelection,
+                                    onSelectAllMessages = chatViewModel::selectAllMessages,
+                                    onClearMessageSelection = chatViewModel::clearMessageSelection,
+                                    onDeleteSelectedMessages = chatViewModel::deleteSelectedMessages,
                                     highlightMessageKey = pane.highlightMessageKey
                                 )
                             }
@@ -745,6 +751,11 @@ fun SwiftSmsApp(
                             onAddAttachment = chatViewModel::addAttachment,
                             onRemoveAttachment = chatViewModel::removeAttachment,
                             onAttachmentEvent = chatViewModel::notifyEvent,
+                            onEnterMessageSelection = chatViewModel::enterMessageSelection,
+                            onToggleMessageSelection = chatViewModel::toggleMessageSelection,
+                            onSelectAllMessages = chatViewModel::selectAllMessages,
+                            onClearMessageSelection = chatViewModel::clearMessageSelection,
+                            onDeleteSelectedMessages = chatViewModel::deleteSelectedMessages,
                             highlightMessageKey = highlightKey
                         )
                     }

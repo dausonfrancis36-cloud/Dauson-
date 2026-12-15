@@ -22,12 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.ContactPage
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocationOn
@@ -35,10 +34,7 @@ import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -104,12 +100,15 @@ fun MessageBubble(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     isSearchHighlighted: Boolean = false,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onEnterSelection: () -> Unit = {},
+    onToggleSelect: () -> Unit = {},
     appearance: ChatAppearancePreferences = LocalChatAppearance.current
 ) {
     val context = LocalContext.current
     val isOutgoing = message.type.isOutgoing
     val swiftColors = LocalSwiftSmsColors.current
-    var showMenu by remember { mutableStateOf(false) }
 
     val bubbleShape = remember(
         appearance.bubbleStyle,
@@ -144,136 +143,161 @@ fun MessageBubble(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+                } else {
+                    Color.Transparent
+                }
+            )
+            .then(
+                if (selectionMode) {
+                    Modifier.combinedClickable(
+                        onClick = onToggleSelect,
+                        onLongClick = onToggleSelect
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .padding(
                 top = topPadding,
-                bottom = if (isLastInGroup) 4.dp else 0.dp
+                bottom = if (isLastInGroup) 4.dp else 0.dp,
+                start = if (selectionMode) 4.dp else 0.dp,
+                end = if (selectionMode) 4.dp else 0.dp
             ),
-        horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                    )
+                    .border(
+                        width = 1.8.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                        shape = CircleShape
+                    )
+                    .clickable { onToggleSelect() }
+                    .testTag("message_select_circle_${message.selectionKey}"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected message",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+
         Column(
+            modifier = Modifier.weight(1f),
             horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start
         ) {
             val highlightBorderColor by animateColorAsState(
-                targetValue = if (isSearchHighlighted) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    Color.Transparent
+                targetValue = when {
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    isSearchHighlighted -> MaterialTheme.colorScheme.primary
+                    else -> Color.Transparent
                 },
                 label = "search_bubble_highlight"
             )
-            Box {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 312.dp)
-                        .bubbleContainerStyle(
-                            shape = bubbleShape,
-                            isOutgoing = isOutgoing,
-                            isFailed = isFailed,
-                            bubbleStyle = appearance.bubbleStyle,
-                            sentStart = swiftColors.sentBubble,
-                            sentEnd = swiftColors.sentBubbleGradientEnd,
-                            receivedColor = swiftColors.receivedBubble,
-                            receivedBorderColor = swiftColors.receivedBubbleBorder,
-                            failedColor = MaterialTheme.colorScheme.errorContainer
-                        )
-                        .then(
-                            if (isSearchHighlighted) {
-                                Modifier.border(
-                                    width = 2.5.dp,
-                                    color = highlightBorderColor,
-                                    shape = bubbleShape
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .combinedClickable(
-                            onClick = {
-                                if (isFailed) onRetry()
-                            },
-                            onLongClick = { showMenu = true }
-                        )
-                        .bubbleTailContentPadding(
-                            bubbleStyle = appearance.bubbleStyle,
-                            isOutgoing = isOutgoing
-                        )
-                        .testTag("message_bubble_${message.protocol.name}_${message.id}")
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        if (message.attachments.isNotEmpty()) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                message.attachments.forEach { attachment ->
-                                    BubbleAttachmentView(
-                                        attachment = attachment,
-                                        textColor = textColor,
-                                        onClick = { openAttachmentExternally(context, attachment) }
-                                    )
-                                }
-                            }
-                            if (message.body.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                        }
-
-                        if (message.body.isNotBlank()) {
-                            Text(
-                                text = message.body,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = appearance.fontSize.bodySp.sp,
-                                    lineHeight = appearance.fontSize.lineHeightSp.sp
-                                ),
-                                color = textColor,
-                                modifier = Modifier.padding(horizontal = 2.dp)
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 312.dp)
+                    .bubbleContainerStyle(
+                        shape = bubbleShape,
+                        isOutgoing = isOutgoing,
+                        isFailed = isFailed,
+                        bubbleStyle = appearance.bubbleStyle,
+                        sentStart = swiftColors.sentBubble,
+                        sentEnd = swiftColors.sentBubbleGradientEnd,
+                        receivedColor = swiftColors.receivedBubble,
+                        receivedBorderColor = swiftColors.receivedBubbleBorder,
+                        failedColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                    .then(
+                        if (isSelected || isSearchHighlighted) {
+                            Modifier.border(
+                                width = if (isSelected) 2.dp else 2.5.dp,
+                                color = highlightBorderColor,
+                                shape = bubbleShape
                             )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .combinedClickable(
+                        onClick = {
+                            when {
+                                selectionMode -> onToggleSelect()
+                                isFailed -> onRetry()
+                            }
+                        },
+                        onLongClick = {
+                            if (selectionMode) {
+                                onToggleSelect()
+                            } else {
+                                onEnterSelection()
+                            }
+                        }
+                    )
+                    .bubbleTailContentPadding(
+                        bubbleStyle = appearance.bubbleStyle,
+                        isOutgoing = isOutgoing
+                    )
+                    .testTag("message_bubble_${message.selectionKey}")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    if (message.attachments.isNotEmpty()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            message.attachments.forEach { attachment ->
+                                BubbleAttachmentView(
+                                    attachment = attachment,
+                                    textColor = textColor,
+                                    onClick = {
+                                        if (selectionMode) {
+                                            onToggleSelect()
+                                        } else {
+                                            openAttachmentExternally(context, attachment)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        if (message.body.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
                         }
                     }
-                }
 
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false }
-                ) {
                     if (message.body.isNotBlank()) {
-                        DropdownMenuItem(
-                            text = { Text("Copy text") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = null)
-                            },
-                            onClick = {
-                                showMenu = false
-                                onCopy()
-                            }
-                        )
-                    }
-                    if (isFailed) {
-                        DropdownMenuItem(
-                            text = { Text("Retry sending") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null)
-                            },
-                            onClick = {
-                                showMenu = false
-                                onRetry()
-                            }
-                        )
-                    }
-                    if (canDelete || message.localTag != null) {
-                        DropdownMenuItem(
-                            text = { Text("Delete message") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onDelete()
-                            }
+                        Text(
+                            text = message.body,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = appearance.fontSize.bodySp.sp,
+                                lineHeight = appearance.fontSize.lineHeightSp.sp
+                            ),
+                            color = textColor,
+                            modifier = Modifier.padding(horizontal = 2.dp)
                         )
                     }
                 }

@@ -29,6 +29,7 @@ class ContactsDataSource(private val context: Context) {
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
             ContactsContract.CommonDataKinds.Phone.TYPE,
             ContactsContract.CommonDataKinds.Phone.LABEL,
             ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
@@ -37,6 +38,10 @@ class ContactsDataSource(private val context: Context) {
         val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC"
 
         try {
+            val bestByPersonNumber = linkedMapOf<String, RankedContact>()
+            val namedNormalizedKeys = HashSet<String>()
+            val usedRowIds = HashSet<String>()
+
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 projection,
@@ -47,6 +52,7 @@ class ContactsDataSource(private val context: Context) {
                 val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val e164Idx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
                 val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
                 val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
                 val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
@@ -57,16 +63,26 @@ class ContactsDataSource(private val context: Context) {
                     } else {
                         ""
                     }
-                    if (rawNumber.isBlank()) continue
-
-                    val normalized = normalizePhoneKey(rawNumber)
-                    val name = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        cursor.getString(nameIdx)?.trim().orEmpty()
+                    val e164Number = if (e164Idx >= 0 && !cursor.isNull(e164Idx)) {
+                        cursor.getString(e164Idx)?.trim().orEmpty()
                     } else {
                         ""
                     }
-                    val dedupeKey = "$name|$normalized"
-                    if (!seenKeys.add(dedupeKey)) continue
+                    val bestRaw = rawNumber.ifBlank { e164Number }
+                    if (bestRaw.isBlank()) continue
+
+                    val normalized = normalizePhoneKey(bestRaw)
+                        .ifBlank { normalizePhoneKey(e164Number) }
+                    if (normalized.isBlank()) continue
+
+                    val explicitName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        cursor.getString(nameIdx)?.trim().orEmpty().takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    if (explicitName != null) {
+                        namedNormalizedKeys.add(normalized)
+                    }
 
                     val typeInt = if (typeIdx >= 0 && !cursor.isNull(typeIdx)) {
                         cursor.getInt(typeIdx)
@@ -93,23 +109,56 @@ class ContactsDataSource(private val context: Context) {
                     }
 
                     val photoUri = if (photoIdx >= 0 && !cursor.isNull(photoIdx)) {
-                        cursor.getString(photoIdx)
+                        cursor.getString(photoIdx)?.takeIf { it.isNotBlank() }
                     } else {
                         null
                     }
 
-                    contacts.add(
-                        ContactInfo(
-                            id = contactId,
-                            displayName = name.ifBlank { formatDisplayNumber(rawNumber) },
-                            phoneNumber = formatDisplayNumber(rawNumber),
-                            normalizedNumber = normalized,
-                            phoneTypeLabel = typeLabel,
-                            photoUri = photoUri
-                        )
+                    val displayNumber = formatDisplayNumber(bestRaw)
+                    val info = ContactInfo(
+                        id = contactId,
+                        displayName = explicitName ?: displayNumber,
+                        phoneNumber = displayNumber,
+                        normalizedNumber = normalized,
+                        phoneTypeLabel = typeLabel,
+                        photoUri = photoUri
                     )
+
+                    val dedupeKey = if (explicitName != null) {
+                        "${explicitName.lowercase(Locale.ROOT)}|$normalized"
+                    } else {
+                        "__unnamed__|$contactId|$normalized"
+                    }
+                    val score = scoreCandidate(
+                        hasExplicitName = explicitName != null,
+                        hasPhoto = photoUri != null,
+                        rawNumber = bestRaw,
+                        typeInt = typeInt
+                    )
+                    val candidate = RankedContact(
+                        info = info,
+                        hasExplicitName = explicitName != null,
+                        score = score
+                    )
+                    val existing = bestByPersonNumber[dedupeKey]
+                    if (existing == null || candidate.score > existing.score) {
+                        bestByPersonNumber[dedupeKey] = candidate
+                    }
                 }
             }
+
+            bestByPersonNumber.values
+                .asSequence()
+                .filter { entry ->
+                    entry.hasExplicitName || entry.info.normalizedNumber !in namedNormalizedKeys
+                }
+                .sortedWith(compareBy<RankedContact> { !it.hasExplicitName }.thenBy { it.info.displayName.lowercase(Locale.ROOT) })
+                .forEach { entry ->
+                    val uniquePair = "${entry.info.id}_${entry.info.normalizedNumber}"
+                    if (usedRowIds.add(uniquePair)) {
+                        contacts.add(entry.info)
+                    }
+                }
         } catch (_: SecurityException) {
             return@withContext emptyList()
         } catch (_: Exception) {
@@ -119,17 +168,213 @@ class ContactsDataSource(private val context: Context) {
         contacts
     }
 
-    companion object {
-        fun normalizePhoneKey(raw: String): String {
-            val normalized = runCatching { PhoneNumberUtils.normalizeNumber(raw) }.getOrNull() ?: raw
-            val digitsOnly = normalized.filter { it.isDigit() }
-            return if (digitsOnly.length > 10) {
-                digitsOnly.takeLast(10)
-            } else if (digitsOnly.isNotEmpty()) {
-                digitsOnly
-            } else {
-                raw.trim().lowercase(Locale.ROOT)
+    suspend fun lookupContactByPhoneLookup(address: String): ContactInfo? = withContext(Dispatchers.IO) {
+        if (!hasContactsPermission() || address.isBlank()) return@withContext null
+        val normalized = normalizePhoneKey(address)
+        val candidates = buildLookupCandidates(address, normalized)
+        for (candidate in candidates) {
+            val found = queryPhoneLookupSingle(candidate, normalized)
+            if (found != null) return@withContext found
+        }
+        null
+    }
+
+    private fun queryPhoneLookupSingle(candidate: String, canonicalKey: String): ContactInfo? {
+        return try {
+            val lookupUri = android.net.Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                android.net.Uri.encode(candidate)
+            )
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(
+                    ContactsContract.PhoneLookup.CONTACT_ID,
+                    ContactsContract.PhoneLookup._ID,
+                    ContactsContract.PhoneLookup.DISPLAY_NAME,
+                    ContactsContract.PhoneLookup.NUMBER,
+                    ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val contactIdIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+                val rowIdIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup._ID)
+                val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
+                val photoIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI)
+
+                val name = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    cursor.getString(nameIdx)?.trim().orEmpty()
+                } else {
+                    ""
+                }
+                if (name.isBlank()) return null
+
+                val rawNum = if (numIdx >= 0 && !cursor.isNull(numIdx)) {
+                    cursor.getString(numIdx)?.trim().orEmpty().ifBlank { candidate }
+                } else {
+                    candidate
+                }
+                val contactId = when {
+                    contactIdIdx >= 0 && !cursor.isNull(contactIdIdx) -> cursor.getLong(contactIdIdx)
+                    rowIdIdx >= 0 && !cursor.isNull(rowIdIdx) -> cursor.getLong(rowIdIdx)
+                    else -> canonicalKey.hashCode().toLong()
+                }
+                val photoUri = if (photoIdx >= 0 && !cursor.isNull(photoIdx)) {
+                    cursor.getString(photoIdx)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                val effectiveNormalized = canonicalKey.ifBlank { normalizePhoneKey(rawNum) }
+                ContactInfo(
+                    id = contactId,
+                    displayName = name,
+                    phoneNumber = formatDisplayNumber(rawNum),
+                    normalizedNumber = effectiveNormalized,
+                    phoneTypeLabel = "Phone",
+                    photoUri = photoUri
+                )
             }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private data class RankedContact(
+        val info: ContactInfo,
+        val hasExplicitName: Boolean,
+        val score: Int
+    )
+
+    private fun scoreCandidate(
+        hasExplicitName: Boolean,
+        hasPhoto: Boolean,
+        rawNumber: String,
+        typeInt: Int
+    ): Int {
+        var score = 0
+        if (hasExplicitName) score += 100
+        if (hasPhoto) score += 20
+        if (rawNumber.trim().startsWith("+")) score += 10
+        if (typeInt == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE) score += 5
+        return score
+    }
+
+    companion object {
+        private fun isTanzanianSubscriberNumber(digits: String): Boolean =
+            digits.length == 9 && (digits[0] == '7' || digits[0] == '6' || digits[0] == '2')
+
+        fun normalizePhoneKey(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            // Alphanumeric sender IDs (e.g., M-PESA, TIGO4G) must never collapse into digits
+            if (trimmed.any { it.isLetter() }) {
+                return trimmed.lowercase(Locale.ROOT)
+            }
+
+            val hadPlus = trimmed.startsWith("+")
+            val normalized = runCatching { PhoneNumberUtils.normalizeNumber(trimmed) }.getOrNull() ?: trimmed
+            val digitsOnly = normalized.filter { it.isDigit() }
+            if (digitsOnly.isEmpty()) {
+                return trimmed.lowercase(Locale.ROOT)
+            }
+
+            // Strip international direct dial "00" prefix when present on international numbers
+            val internationalDigits = if (!hadPlus && digitsOnly.startsWith("00") && digitsOnly.length > 8) {
+                digitsOnly.substring(2)
+            } else {
+                digitsOnly
+            }
+
+            // 1. Explicit Tanzanian country code formats: +255712345678, 255712345678, 00255712345678, +2550712345678
+            if (internationalDigits.startsWith("255")) {
+                val afterCode = internationalDigits.substring(3)
+                if (afterCode.length == 9 && afterCode[0] in '1'..'9') {
+                    return "255$afterCode"
+                }
+                if (afterCode.length == 10 && afterCode.startsWith("0") && afterCode[1] in '1'..'9') {
+                    return "255${afterCode.substring(1)}"
+                }
+            }
+
+            // 2. Local Tanzanian trunk-zero (0712345678) and bare 9-digit (712345678) formats
+            if (!hadPlus) {
+                if (digitsOnly.length == 10 && digitsOnly.startsWith("0") &&
+                    isTanzanianSubscriberNumber(digitsOnly.substring(1))
+                ) {
+                    return "255${digitsOnly.substring(1)}"
+                }
+                if (digitsOnly.length == 9 && isTanzanianSubscriberNumber(digitsOnly)) {
+                    return "255$digitsOnly"
+                }
+            }
+
+            // 3. NANP / North America 11-digit format (+1 / 1 + 10 digits with NXX [2-9])
+            if (internationalDigits.length == 11 &&
+                internationalDigits.startsWith("1") &&
+                internationalDigits[1] in '2'..'9'
+            ) {
+                return internationalDigits.substring(1)
+            }
+
+            // Preserve full canonical digits for other international numbers & short codes so different country codes never collide
+            return internationalDigits
+        }
+
+        fun numbersMatch(first: String, second: String): Boolean {
+            val k1 = normalizePhoneKey(first)
+            val k2 = normalizePhoneKey(second)
+            return k1.isNotBlank() && k1 == k2
+        }
+
+        fun buildLookupCandidates(rawAddress: String, canonicalKey: String = normalizePhoneKey(rawAddress)): List<String> {
+            return buildList {
+                val clean = rawAddress.trim()
+                if (clean.isNotBlank()) add(clean)
+                if (canonicalKey.startsWith("255") && canonicalKey.length == 12) {
+                    val nsn = canonicalKey.substring(3)
+                    add("+$canonicalKey")
+                    add("0$nsn")
+                    add(nsn)
+                    add(canonicalKey)
+                } else if (canonicalKey.isNotBlank() && canonicalKey != clean) {
+                    add(canonicalKey)
+                }
+            }.distinct()
+        }
+
+        fun matchesContactQuery(contact: ContactInfo, rawQuery: String): Boolean {
+            val trimmed = rawQuery.trim()
+            if (trimmed.isEmpty()) return true
+            if (contact.displayName.contains(trimmed, ignoreCase = true) ||
+                contact.phoneNumber.contains(trimmed, ignoreCase = true)
+            ) {
+                return true
+            }
+            val queryDigits = trimmed.filter { it.isDigit() }
+            if (queryDigits.length < 2) return false
+
+            val contactCanonical = normalizePhoneKey(contact.normalizedNumber.ifBlank { contact.phoneNumber })
+            if (contact.normalizedNumber.contains(queryDigits) || contactCanonical.contains(queryDigits)) {
+                return true
+            }
+            if (queryDigits.startsWith("0") && queryDigits.length >= 4) {
+                val withoutZero = queryDigits.substring(1)
+                if (contactCanonical.contains(withoutZero) || contact.normalizedNumber.contains(withoutZero)) {
+                    return true
+                }
+            }
+            if (queryDigits.length >= 6) {
+                val queryCanonical = normalizePhoneKey(trimmed)
+                if (queryCanonical.isNotBlank() && queryCanonical == contactCanonical) {
+                    return true
+                }
+            }
+            return false
         }
 
         fun formatDisplayNumber(raw: String): String {

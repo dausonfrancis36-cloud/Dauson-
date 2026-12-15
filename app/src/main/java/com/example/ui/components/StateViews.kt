@@ -432,6 +432,77 @@ fun DeleteConversationDialog(
 }
 
 @Composable
+fun DeleteMessagesDialog(
+    selectedCount: Int,
+    isDefaultSmsApp: Boolean,
+    hasLocalOnlyOnly: Boolean = false,
+    onConfirm: () -> Unit,
+    onRequestDefaultSms: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    val canProceed = isDefaultSmsApp || hasLocalOnlyOnly
+    val isBulk = selectedCount > 1
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = when {
+                    !canProceed -> "Default SMS app required"
+                    isBulk -> "Delete $selectedCount messages?"
+                    else -> "Delete 1 message?"
+                },
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                text = when {
+                    !canProceed ->
+                        "Android restricts permanent SMS and MMS deletion to your active Default SMS app. Set Dauson SMS as default to delete ${if (isBulk) "these $selectedCount selected messages" else "this message"} from this device."
+                    isBulk ->
+                        "Only the $selectedCount selected messages will be permanently removed from this device. Unselected messages in this conversation will remain untouched."
+                    else ->
+                        "Only this selected message will be permanently removed from this device. Unselected messages in this conversation will remain untouched."
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            if (canProceed) {
+                Button(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_messages")
+                ) {
+                    Text(if (isBulk) "Delete ($selectedCount)" else "Delete")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onRequestDefaultSms()
+                    },
+                    modifier = Modifier.testTag("request_default_sms_for_message_delete")
+                ) {
+                    Text(stringResource(R.string.set_default))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_delete_messages")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 fun MuteConversationDialog(
     title: String,
     onSelectDuration: (MuteDurationOption) -> Unit,

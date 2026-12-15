@@ -108,6 +108,11 @@ class InboxViewModel(
 
         val trimmedQuery = query.trim()
         val normalizedQueryDigits = trimmedQuery.filter { it.isDigit() }
+        val normalizedQueryKey = if (normalizedQueryDigits.length >= 6) {
+            ContactsDataSource.normalizePhoneKey(trimmedQuery)
+        } else {
+            ""
+        }
 
         val filteredConversations = partitioned.activeInbox.filter { conv ->
             val matchesFilter = when (filter) {
@@ -118,10 +123,15 @@ class InboxViewModel(
             if (trimmedQuery.isBlank()) return@filter true
 
             val nameMatch = conv.contactName?.contains(trimmedQuery, ignoreCase = true) == true
+            val convCanonical = ContactsDataSource.normalizePhoneKey(conv.address)
             val addressMatch = conv.address.contains(trimmedQuery, ignoreCase = true) ||
                 conv.formattedAddress.contains(trimmedQuery, ignoreCase = true) ||
                 (normalizedQueryDigits.length >= 2 &&
-                    conv.address.filter { it.isDigit() }.contains(normalizedQueryDigits))
+                    (conv.address.filter { it.isDigit() }.contains(normalizedQueryDigits) ||
+                        convCanonical.contains(normalizedQueryDigits))) ||
+                (normalizedQueryDigits.startsWith("0") && normalizedQueryDigits.length >= 4 &&
+                    convCanonical.contains(normalizedQueryDigits.substring(1))) ||
+                (normalizedQueryKey.isNotBlank() && normalizedQueryKey == convCanonical)
             val bodyMatch = conv.latestMessage.contains(trimmedQuery, ignoreCase = true)
 
             nameMatch || addressMatch || bodyMatch
@@ -135,12 +145,11 @@ class InboxViewModel(
             emptyList()
         } else {
             allContacts.filter { contact ->
-                contact.normalizedNumber !in existingAddressKeys && (
-                    contact.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                        contact.phoneNumber.contains(trimmedQuery, ignoreCase = true) ||
-                        (normalizedQueryDigits.length >= 2 &&
-                            contact.normalizedNumber.contains(normalizedQueryDigits))
-                    )
+                val contactKey = ContactsDataSource.normalizePhoneKey(
+                    contact.normalizedNumber.ifBlank { contact.phoneNumber }
+                )
+                contactKey !in existingAddressKeys &&
+                    ContactsDataSource.matchesContactQuery(contact, trimmedQuery)
             }.take(15)
         }
 
@@ -324,26 +333,32 @@ class InboxViewModel(
     ) {
         if (conversations.isEmpty()) return
         viewModelScope.launch {
-            if (!uiState.value.permissions.isDefaultSmsApp) {
+            val persistedTargets = conversations.filter { it.threadId > 0L }
+            val localOnlyTargets = conversations.filter { it.threadId <= 0L }
+            if (persistedTargets.isNotEmpty() && !uiState.value.permissions.isDefaultSmsApp) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored conversations.")
                 return@launch
             }
-            val deletedIds = mutableSetOf<Long>()
-            val deletedKeys = mutableListOf<String>()
-            conversations.forEach { conv ->
-                if (conv.threadId > 0L && smsRepository.deleteThread(conv.threadId)) {
-                    deletedIds.add(conv.threadId)
-                    deletedKeys.add(conv.conversationKey)
-                }
+
+            val deletedThreadIds = if (persistedTargets.isNotEmpty()) {
+                smsRepository.deleteThreads(persistedTargets.map { it.threadId })
+            } else {
+                emptySet()
             }
+            localOnlyTargets.forEach { conv ->
+                com.example.platform.sms.SmsDeliveryTracker.removeByAddress(conv.address)
+            }
+
+            val deletedConversations = persistedTargets.filter { it.threadId in deletedThreadIds } + localOnlyTargets
+            val deletedKeys = deletedConversations.map { it.conversationKey }.distinct()
             if (deletedKeys.isNotEmpty()) {
                 preferencesRepository.cleanupConversationPrefs(deletedKeys)
             }
             clearSelection()
-            if (deletedIds.isNotEmpty()) {
-                onDeletedThreadIds(deletedIds)
+            if (deletedThreadIds.isNotEmpty()) {
+                onDeletedThreadIds(deletedThreadIds)
             }
-            val deletedCount = deletedIds.size
+            val deletedCount = deletedConversations.size
             _events.tryEmit(
                 when {
                     deletedCount == 0 -> "No stored conversations were deleted."

@@ -275,6 +275,24 @@ object SmsDeliveryTracker {
         persistState()
     }
 
+    fun removeByAddress(address: String) {
+        val targetKey = ContactsDataSource.normalizePhoneKey(address)
+        if (targetKey.isBlank()) return
+        val removedTags = _pendingMessages.value
+            .filter { ContactsDataSource.normalizePhoneKey(it.address) == targetKey }
+            .mapNotNull { it.localTag }
+        if (removedTags.isEmpty() &&
+            _pendingMessages.value.none { ContactsDataSource.normalizePhoneKey(it.address) == targetKey }
+        ) {
+            return
+        }
+        removedTags.forEach { multipartProgressByTag.remove(it) }
+        _pendingMessages.update { list ->
+            list.filterNot { ContactsDataSource.normalizePhoneKey(it.address) == targetKey }
+        }
+        persistState()
+    }
+
     fun pruneMatchedMessages(persistedMessages: List<SmsMessage>) {
         if (_pendingMessages.value.isEmpty()) return
         var prunedAny = false

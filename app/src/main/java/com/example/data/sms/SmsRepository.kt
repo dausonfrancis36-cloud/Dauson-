@@ -53,11 +53,13 @@ interface SmsRepository {
     suspend fun retryFailedSms(failedMessage: SmsMessage, subscriptionId: Int? = null): Result<Unit>
     suspend fun markThreadAsRead(threadId: Long)
     suspend fun deleteThread(threadId: Long): Boolean
+    suspend fun deleteThreads(threadIds: Collection<Long>): Set<Long>
     suspend fun deleteMessage(
         messageId: Long,
         localTag: String?,
         protocol: MessageProtocol = MessageProtocol.SMS
     ): Boolean
+    suspend fun deleteMessages(messages: List<SmsMessage>): Int
     fun refreshPermissionSnapshot()
     fun refreshCellularStatus()
     fun clearSyncError()

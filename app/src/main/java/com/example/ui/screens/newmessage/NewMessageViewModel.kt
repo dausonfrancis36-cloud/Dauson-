@@ -34,15 +34,12 @@ class NewMessageViewModel(
         smsRepository.permissions
     ) { query, allContacts, perms ->
         val trimmed = query.trim()
-        val queryDigits = trimmed.filter { it.isDigit() }
 
         val filteredContacts = if (trimmed.isBlank()) {
             allContacts
         } else {
             allContacts.filter { contact ->
-                contact.displayName.contains(trimmed, ignoreCase = true) ||
-                    contact.phoneNumber.contains(trimmed, ignoreCase = true) ||
-                    (queryDigits.length >= 2 && contact.normalizedNumber.contains(queryDigits))
+                ContactsDataSource.matchesContactQuery(contact, trimmed)
             }
         }
 

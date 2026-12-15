@@ -48,7 +48,11 @@ data class SmsMessage(
     val failureReason: String? = null,
     val protocol: MessageProtocol = MessageProtocol.SMS,
     val attachments: List<MessageAttachment> = emptyList()
-)
+) {
+    val selectionKey: String
+        get() = localTag?.takeIf { it.isNotBlank() }?.let { "tag_$it" }
+            ?: "${protocol.name}_$id"
+}
 
 data class Conversation(
     val threadId: Long,

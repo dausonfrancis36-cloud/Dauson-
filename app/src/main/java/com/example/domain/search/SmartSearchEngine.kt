@@ -34,17 +34,20 @@ object SmartSearchEngine {
 
         val contactMap = HashMap<String, ContactInfo>(contacts.size * 3)
         for (contact in contacts) {
-            val rawKey = contact.normalizedNumber
-            if (rawKey.isNotBlank() && !contactMap.containsKey(rawKey)) {
-                contactMap[rawKey] = contact
-            }
-            val canonicalKey = ContactsDataSource.normalizePhoneKey(contact.phoneNumber)
-            if (canonicalKey.isNotBlank() && !contactMap.containsKey(canonicalKey)) {
-                contactMap[canonicalKey] = contact
-            }
-            val normalizedCanonical = ContactsDataSource.normalizePhoneKey(rawKey)
-            if (normalizedCanonical.isNotBlank() && !contactMap.containsKey(normalizedCanonical)) {
-                contactMap[normalizedCanonical] = contact
+            val contactHasName = contact.displayName != contact.phoneNumber
+            val keys = buildList {
+                if (contact.normalizedNumber.isNotBlank()) add(contact.normalizedNumber)
+                val canonicalKey = ContactsDataSource.normalizePhoneKey(contact.phoneNumber)
+                if (canonicalKey.isNotBlank()) add(canonicalKey)
+                val normalizedCanonical = ContactsDataSource.normalizePhoneKey(contact.normalizedNumber)
+                if (normalizedCanonical.isNotBlank()) add(normalizedCanonical)
+            }.distinct()
+            for (k in keys) {
+                val existing = contactMap[k]
+                val existingHasName = existing != null && existing.displayName != existing.phoneNumber
+                if (existing == null || (!existingHasName && contactHasName)) {
+                    contactMap[k] = contact
+                }
             }
         }
 
@@ -154,11 +157,11 @@ object SmartSearchEngine {
             }.toSet()
             contacts.filter { c ->
                 val cKey = ContactsDataSource.normalizePhoneKey(c.phoneNumber)
-                cKey !in representedKeys && c.normalizedNumber !in representedKeys && (
-                    c.displayName.contains(rawQuery, ignoreCase = true) ||
-                        c.phoneNumber.contains(rawQuery, ignoreCase = true) ||
-                        (queryDigits.length >= 2 && c.normalizedNumber.contains(queryDigits))
-                    )
+                val normKey = ContactsDataSource.normalizePhoneKey(c.normalizedNumber)
+                cKey !in representedKeys &&
+                    normKey !in representedKeys &&
+                    c.normalizedNumber !in representedKeys &&
+                    ContactsDataSource.matchesContactQuery(c, rawQuery)
             }.take(10)
         } else {
             emptyList()
@@ -340,9 +343,17 @@ object SmartSearchEngine {
         }
 
         val addressDigits = msg.address.filter { it.isDigit() }
+        val normalizedAddr = ContactsDataSource.normalizePhoneKey(msg.address)
+        val normalizedQueryKey = if (queryDigits.length >= 6) {
+            ContactsDataSource.normalizePhoneKey(rawQuery)
+        } else {
+            ""
+        }
         if (msg.address.contains(rawQuery, ignoreCase = true) ||
             formattedAddress.contains(rawQuery, ignoreCase = true) ||
-            (queryDigits.length >= 2 && addressDigits.contains(queryDigits))
+            (queryDigits.length >= 2 && (addressDigits.contains(queryDigits) || normalizedAddr.contains(queryDigits))) ||
+            (queryDigits.startsWith("0") && queryDigits.length >= 4 && normalizedAddr.contains(queryDigits.substring(1))) ||
+            (normalizedQueryKey.isNotBlank() && normalizedQueryKey == normalizedAddr)
         ) {
             return MatchEvaluation(
                 field = SearchMatchField.PHONE_NUMBER,

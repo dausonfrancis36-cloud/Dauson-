@@ -1,0 +1,556 @@
+package com.example
+
+import android.Manifest
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.provider.ContactsContract
+import android.provider.Telephony
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.sms.AndroidSmsRepository
+import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.PermissionSnapshot
+import com.example.data.sms.SmsRepository
+import com.example.domain.model.CellularReadiness
+import com.example.domain.model.CellularStatus
+import com.example.domain.model.ContactInfo
+import com.example.domain.model.Conversation
+import com.example.domain.model.DeliveryStatus
+import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MessageProtocol
+import com.example.domain.model.MessageType
+import com.example.domain.model.SearchCriteria
+import com.example.domain.model.SearchMatchField
+import com.example.domain.model.SmsMessage
+import com.example.domain.search.SmartSearchEngine
+import com.example.ui.screens.chat.ChatViewModel
+import com.example.ui.screens.inbox.InboxViewModel
+import com.example.ui.screens.newmessage.NewMessageViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContactRecognitionUnitTest {
+
+    private lateinit var app: Application
+    private val testDispatcher = UnconfinedTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        app = ApplicationProvider.getApplicationContext()
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `normalizes all Tanzanian number formats to canonical 255 key without false collisions`() {
+        val canonical = "255712345678"
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("+255712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("255712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("0712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("+255 712 345 678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("00255712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("+2550712345678"))
+        assertEquals(canonical, ContactsDataSource.normalizePhoneKey("0712-345-678"))
+
+        // Other Tanzanian mobile and landline prefixes (06x, 02x)
+        assertEquals("255655998877", ContactsDataSource.normalizePhoneKey("0655998877"))
+        assertEquals("255655998877", ContactsDataSource.normalizePhoneKey("+255655998877"))
+        assertEquals("255222110022", ContactsDataSource.normalizePhoneKey("0222110022"))
+        assertEquals("255222110022", ContactsDataSource.normalizePhoneKey("+255222110022"))
+
+        // Kenya (+254) must never collide with Tanzania (+255) for same local digits
+        assertNotEquals(
+            ContactsDataSource.normalizePhoneKey("+255712345678"),
+            ContactsDataSource.normalizePhoneKey("+254712345678")
+        )
+
+        // Alphanumeric sender IDs must not collapse into bare numbers
+        assertNotEquals(
+            ContactsDataSource.normalizePhoneKey("TIGO4G"),
+            ContactsDataSource.normalizePhoneKey("4")
+        )
+        assertEquals("m-pesa", ContactsDataSource.normalizePhoneKey("M-PESA"))
+
+        assertTrue(ContactsDataSource.numbersMatch("+255712345678", "0712345678"))
+        assertTrue(ContactsDataSource.numbersMatch("255712345678", "712345678"))
+        assertFalse(ContactsDataSource.numbersMatch("+255712345678", "+254712345678"))
+    }
+
+    @Test
+    fun `loadAllContacts respects permission, avoids unnamed hijack, and deduplicates duplicate formats`() = runBlocking {
+        val provider = FakeContactsProvider(
+            phoneRows = listOf(
+                // Blank-name raw row that previously sorted before 'A' and hijacked the key
+                FakePhoneRow(10L, null, "+255712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_OTHER, null),
+                // Real named contact saved in local 0712 format
+                FakePhoneRow(10L, "Amina Juma", "0712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null),
+                // Duplicate E.164 row for the same contact with a photo
+                FakePhoneRow(10L, "Amina Juma", "+255712345678", "+255712345678", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, "content://contacts/photo/10"),
+                // Separate saved contact in 255 format
+                FakePhoneRow(20L, "Baraka Neema", "255755112233", "+255755112233", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null)
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, provider)
+
+        val dataSource = ContactsDataSource(app)
+        val shadowApp = Shadows.shadowOf(app)
+
+        // Without READ_CONTACTS permission, loadAllContacts must safely return empty
+        shadowApp.denyPermissions(Manifest.permission.READ_CONTACTS)
+        assertFalse(dataSource.hasContactsPermission())
+        assertTrue(dataSource.loadAllContacts().isEmpty())
+
+        // Once granted, it must return exactly 2 deduplicated contacts with real names and photo
+        shadowApp.grantPermissions(Manifest.permission.READ_CONTACTS)
+        assertTrue(dataSource.hasContactsPermission())
+        val contacts = dataSource.loadAllContacts()
+        assertEquals(2, contacts.size)
+
+        val amina = contacts.first { it.id == 10L }
+        assertEquals("Amina Juma", amina.displayName)
+        assertEquals("255712345678", amina.normalizedNumber)
+        assertEquals("content://contacts/photo/10", amina.photoUri)
+
+        val baraka = contacts.first { it.id == 20L }
+        assertEquals("Baraka Neema", baraka.displayName)
+        assertEquals("255755112233", baraka.normalizedNumber)
+    }
+
+    @Test
+    fun `lookupContactByPhoneLookup resolves Tanzanian variants via candidate fallback`() = runBlocking {
+        val provider = FakeContactsProvider(
+            phoneLookupMap = mapOf(
+                "0712345678" to FakeLookupRow(99L, "Juma Rashid", "+255712345678", null)
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, provider)
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+
+        val dataSource = ContactsDataSource(app)
+        val resolvedFromBare = dataSource.lookupContactByPhoneLookup("712345678")
+        assertNotNull(resolvedFromBare)
+        assertEquals("Juma Rashid", resolvedFromBare?.displayName)
+        assertEquals("255712345678", resolvedFromBare?.normalizedNumber)
+
+        val resolvedFromCountryCode = dataSource.lookupContactByPhoneLookup("255712345678")
+        assertNotNull(resolvedFromCountryCode)
+        assertEquals("Juma Rashid", resolvedFromCountryCode?.displayName)
+    }
+
+    @Test
+    fun `repository refreshes contacts and resolves names for all Tanzanian formats in conversations`() = runBlocking {
+        val contactsProvider = FakeContactsProvider(
+            phoneRows = listOf(
+                FakePhoneRow(1L, "Neema Hassan", "0712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null),
+                FakePhoneRow(2L, "Kelvin Mwita", "+255754000111", "+255754000111", ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null),
+                FakePhoneRow(3L, "Zainab Omar", "784222333", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null),
+                FakePhoneRow(4L, "David Kweka", "255655444555", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null)
+            )
+        )
+        val smsProvider = FakeSmsProvider(
+            smsRows = listOf(
+                FakeSmsRow(1L, 101L, "+255712345678", "Habari!", 4_000L),
+                FakeSmsRow(2L, 102L, "255754000111", "Tuko njiani", 3_000L),
+                FakeSmsRow(3L, 103L, "0784222333", "Sawa", 2_000L),
+                FakeSmsRow(4L, 104L, "655444555", "Poa", 1_000L)
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, contactsProvider)
+        ShadowContentResolver.registerProviderInternal(Telephony.Sms.CONTENT_URI.authority!!, smsProvider)
+        ShadowContentResolver.registerProviderInternal("mms", EmptyCursorProvider())
+
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(
+            Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.RECEIVE_SMS,
+            Manifest.permission.READ_CONTACTS
+        )
+
+        val repo = AndroidSmsRepository(app, ContactsDataSource(app))
+        repo.refreshAll()
+
+        val conversations = repo.conversations.value
+        assertEquals(4, conversations.size)
+        assertEquals("Neema Hassan", conversations.first { it.threadId == 101L }.displayTitle)
+        assertEquals("Kelvin Mwita", conversations.first { it.threadId == 102L }.displayTitle)
+        assertEquals("Zainab Omar", conversations.first { it.threadId == 103L }.displayTitle)
+        assertEquals("David Kweka", conversations.first { it.threadId == 104L }.displayTitle)
+
+        // Contact names also refresh dynamically when contacts list updates
+        contactsProvider.phoneRows = contactsProvider.phoneRows + FakePhoneRow(
+            5L, "Mama Amina", "0712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null
+        )
+        // Updating existing contact name simulates contact edit
+        contactsProvider.phoneRows = listOf(
+            FakePhoneRow(1L, "Neema Updated", "0712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null)
+        )
+        repo.refreshAll()
+        assertEquals("Neema Updated", repo.resolveContactForAddress("+255712345678")?.displayName)
+        assertEquals("Neema Updated", repo.conversations.value.first { it.threadId == 101L }.displayTitle)
+    }
+
+    @Test
+    fun `inbox, chat, search, and recipient selection all display and match Tanzanian contacts`() = runBlocking {
+        val savedContact = ContactInfo(
+            id = 55L,
+            displayName = "Asha Said",
+            phoneNumber = "+255 712 345 678",
+            normalizedNumber = "255712345678",
+            phoneTypeLabel = "Mobile",
+            photoUri = null
+        )
+        val unmessagedContact = ContactInfo(
+            id = 56L,
+            displayName = "Musa Ally",
+            phoneNumber = "0755999888",
+            normalizedNumber = "255755999888",
+            phoneTypeLabel = "Mobile",
+            photoUri = null
+        )
+        val threadAddressVariant = "0712345678"
+        val messages = listOf(
+            SmsMessage(
+                id = 1L,
+                threadId = 10L,
+                address = threadAddressVariant,
+                body = "Karibu Dar es Salaam",
+                timestamp = 1_765_600_000_000L,
+                type = MessageType.INBOX,
+                protocol = MessageProtocol.SMS
+            )
+        )
+        val fakeRepo = FakeContactTestRepository(
+            initialContacts = listOf(savedContact, unmessagedContact),
+            initialMessages = messages
+        )
+        val prefsRepo = UserPreferencesRepository(app)
+
+        // 1. InboxViewModel matches saved contact name & supports searching in any TZ format
+        val inboxVm = InboxViewModel(fakeRepo, prefsRepo)
+        val collectorJob = launch { inboxVm.uiState.collect {} }
+        val initialInbox = kotlinx.coroutines.withTimeout(5_000L) {
+            inboxVm.uiState.first { it.conversations.isNotEmpty() }
+        }
+        assertEquals("Asha Said", initialInbox.conversations.first().displayTitle)
+
+        inboxVm.onSearchQueryChanged("+255712345678")
+        val phoneMatchedInbox = kotlinx.coroutines.withTimeout(5_000L) {
+            inboxVm.uiState.first { it.searchQuery == "+255712345678" }
+        }
+        assertEquals(1, phoneMatchedInbox.conversations.size)
+        assertEquals("Asha Said", phoneMatchedInbox.conversations.first().displayTitle)
+
+        inboxVm.onSearchQueryChanged("755999888")
+        val contactMatchedInbox = kotlinx.coroutines.withTimeout(5_000L) {
+            inboxVm.uiState.first { it.searchQuery == "755999888" }
+        }
+        assertTrue(contactMatchedInbox.conversations.isEmpty())
+        assertEquals(1, contactMatchedInbox.matchingContacts.size)
+        assertEquals("Musa Ally", contactMatchedInbox.matchingContacts.first().displayName)
+        collectorJob.cancel()
+
+        // 2. ChatViewModel resolves saved contact name regardless of thread address format
+        val chatVm = ChatViewModel(
+            initialThreadId = 10L,
+            address = "712345678",
+            initialDraft = null,
+            smsRepository = fakeRepo,
+            preferencesRepository = prefsRepo
+        )
+        val chatState = kotlinx.coroutines.withTimeout(5_000L) {
+            chatVm.uiState.first { it.contactName != null }
+        }
+        assertEquals("Asha Said", chatState.contactName)
+        assertEquals("Asha Said", chatState.displayTitle)
+
+        // 3. SmartSearchEngine resolves saved contact name and matches all 4 TZ formats
+        listOf("+255712345678", "255712345678", "0712345678", "712345678", "Asha").forEach { query ->
+            val out = SmartSearchEngine.search(
+                messages = messages,
+                contacts = listOf(savedContact, unmessagedContact),
+                criteria = SearchCriteria(query = query),
+                nowMillis = 1_765_600_100_000L
+            )
+            assertEquals("Query '$query' should hit Asha's thread", 1, out.results.size)
+            assertEquals("Asha Said", out.results.first().contactName)
+            assertEquals("Asha Said", out.results.first().displayTitle)
+        }
+        val musaSearch = SmartSearchEngine.search(
+            messages = messages,
+            contacts = listOf(savedContact, unmessagedContact),
+            criteria = SearchCriteria(query = "255755999888"),
+            nowMillis = 1_765_600_100_000L
+        )
+        assertEquals(1, musaSearch.matchingContacts.size)
+        assertEquals("Musa Ally", musaSearch.matchingContacts.first().displayName)
+
+        // 4. NewMessageViewModel matches contacts in all TZ formats
+        val newMsgVm = NewMessageViewModel(fakeRepo)
+        val nmCollector = launch { newMsgVm.uiState.collect {} }
+        listOf("+255712345678", "255712345678", "0712345678", "712345678", "Asha").forEach { q ->
+            newMsgVm.onQueryChanged(q)
+            val nmState = kotlinx.coroutines.withTimeout(5_000L) {
+                newMsgVm.uiState.first { it.query == q && it.contacts.isNotEmpty() }
+            }
+            assertEquals(1, nmState.contacts.size)
+            assertEquals("Asha Said", nmState.contacts.first().displayName)
+        }
+        nmCollector.cancel()
+    }
+
+    private class FakeContactTestRepository(
+        initialContacts: List<ContactInfo>,
+        initialMessages: List<SmsMessage>
+    ) : SmsRepository {
+        override val contacts = MutableStateFlow(initialContacts)
+        private val _messages = MutableStateFlow(initialMessages)
+        override val allMessages: Flow<List<SmsMessage>> = _messages
+        override val conversations: StateFlow<List<Conversation>> = MutableStateFlow(
+            initialMessages.map { msg ->
+                val contact = resolveContactForAddress(msg.address)
+                Conversation(
+                    threadId = msg.threadId,
+                    address = msg.address,
+                    formattedAddress = ContactsDataSource.formatDisplayNumber(msg.address),
+                    contactName = contact?.displayName,
+                    contactPhotoUri = contact?.photoUri,
+                    latestMessage = msg.body,
+                    latestTimestamp = msg.timestamp,
+                    isLastOutgoing = msg.type.isOutgoing,
+                    unreadCount = 0,
+                    messageCount = 1
+                )
+            }
+        )
+        override val permissions = MutableStateFlow(
+            PermissionSnapshot(
+                hasReadSms = true,
+                hasSendSms = true,
+                hasReceiveSms = true,
+                hasReadContacts = true,
+                hasReadPhoneState = true,
+                isDefaultSmsApp = true
+            )
+        )
+        override val cellularStatus = MutableStateFlow(CellularStatus(CellularReadiness.READY))
+        override val isLoading = MutableStateFlow(false)
+        override val lastSyncError = MutableStateFlow<String?>(null)
+
+        override fun observeMessages(threadId: Long, address: String): Flow<List<SmsMessage>> =
+            combine(_messages, contacts) { list, _ ->
+                val targetKey = ContactsDataSource.normalizePhoneKey(address)
+                list.filter {
+                    it.threadId == threadId || ContactsDataSource.normalizePhoneKey(it.address) == targetKey
+                }
+            }
+
+        override fun findThreadIdForAddress(address: String): Long? {
+            val target = ContactsDataSource.normalizePhoneKey(address)
+            return conversations.value.firstOrNull {
+                ContactsDataSource.normalizePhoneKey(it.address) == target
+            }?.threadId
+        }
+
+        override fun resolveContactForAddress(address: String): ContactInfo? {
+            val target = ContactsDataSource.normalizePhoneKey(address)
+            return contacts.value.firstOrNull {
+                ContactsDataSource.normalizePhoneKey(it.normalizedNumber.ifBlank { it.phoneNumber }) == target
+            }
+        }
+
+        override suspend fun refreshAll() {}
+        override suspend fun sendSms(address: String, body: String, existingThreadId: Long, subscriptionId: Int?) = Result.success(Unit)
+        override suspend fun sendMms(address: String, body: String, attachments: List<MessageAttachment>, existingThreadId: Long, subscriptionId: Int?) = Result.success(Unit)
+        override suspend fun retryFailedSms(failedMessage: SmsMessage, subscriptionId: Int?) = Result.success(Unit)
+        override suspend fun markThreadAsRead(threadId: Long) {}
+        override suspend fun deleteThread(threadId: Long) = true
+        override suspend fun deleteThreads(threadIds: Collection<Long>) = threadIds.toSet()
+        override suspend fun deleteMessage(messageId: Long, localTag: String?, protocol: MessageProtocol) = true
+        override suspend fun deleteMessages(messages: List<SmsMessage>) = messages.size
+        override fun refreshPermissionSnapshot() {}
+        override fun refreshCellularStatus() {}
+        override fun clearSyncError() {}
+    }
+
+    private data class FakePhoneRow(
+        val contactId: Long,
+        val displayName: String?,
+        val number: String,
+        val normalizedNumber: String?,
+        val type: Int,
+        val photoUri: String?
+    )
+
+    private data class FakeLookupRow(
+        val contactId: Long,
+        val displayName: String,
+        val number: String,
+        val photoUri: String?
+    )
+
+    private class FakeContactsProvider(
+        var phoneRows: List<FakePhoneRow> = emptyList(),
+        var phoneLookupMap: Map<String, FakeLookupRow> = emptyMap()
+    ) : ContentProvider() {
+        override fun onCreate() = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            val uriStr = uri.toString()
+            if (uriStr.startsWith(ContactsContract.PhoneLookup.CONTENT_FILTER_URI.toString())) {
+                val filterSegment = uri.lastPathSegment.orEmpty()
+                val cursor = MatrixCursor(
+                    arrayOf(
+                        ContactsContract.PhoneLookup.CONTACT_ID,
+                        ContactsContract.PhoneLookup._ID,
+                        ContactsContract.PhoneLookup.DISPLAY_NAME,
+                        ContactsContract.PhoneLookup.NUMBER,
+                        ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI
+                    )
+                )
+                phoneLookupMap[filterSegment]?.let { hit ->
+                    cursor.addRow(arrayOf<Any?>(hit.contactId, hit.contactId, hit.displayName, hit.number, hit.photoUri))
+                }
+                return cursor
+            }
+
+            val cursor = MatrixCursor(
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.TYPE,
+                    ContactsContract.CommonDataKinds.Phone.LABEL,
+                    ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
+                )
+            )
+            // Sort unnamed rows before named rows to reproduce Android SQLite ordering
+            val sorted = phoneRows.sortedBy { it.displayName.orEmpty() }
+            for (row in sorted) {
+                cursor.addRow(
+                    arrayOf<Any?>(
+                        row.contactId,
+                        row.displayName,
+                        row.number,
+                        row.normalizedNumber,
+                        row.type,
+                        null,
+                        row.photoUri
+                    )
+                )
+            }
+            return cursor
+        }
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
+
+    private data class FakeSmsRow(
+        val id: Long,
+        val threadId: Long,
+        val address: String,
+        val body: String,
+        val date: Long
+    )
+
+    private class FakeSmsProvider(private val smsRows: List<FakeSmsRow>) : ContentProvider() {
+        override fun onCreate() = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            val cursor = MatrixCursor(
+                arrayOf(
+                    Telephony.Sms._ID,
+                    Telephony.Sms.THREAD_ID,
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE,
+                    Telephony.Sms.READ,
+                    Telephony.Sms.STATUS
+                )
+            )
+            for (row in smsRows) {
+                cursor.addRow(
+                    arrayOf<Any?>(
+                        row.id,
+                        row.threadId,
+                        row.address,
+                        row.body,
+                        row.date,
+                        Telephony.Sms.MESSAGE_TYPE_INBOX,
+                        1,
+                        Telephony.Sms.STATUS_NONE
+                    )
+                )
+            }
+            return cursor
+        }
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
+
+    private class EmptyCursorProvider : ContentProvider() {
+        override fun onCreate() = true
+        override fun query(uri: Uri, p: Array<out String>?, s: String?, sa: Array<out String>?, so: String?): Cursor =
+            MatrixCursor(arrayOf("_id"))
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
+}

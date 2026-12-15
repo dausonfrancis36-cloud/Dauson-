@@ -243,7 +243,9 @@ fun InboxScreen(
                             text = "${selectedInboxConversations.size} selected",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("inbox_selected_count"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -309,6 +311,7 @@ fun InboxScreen(
                                 DropdownMenuItem(
                                     text = { Text("Select all") },
                                     leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                                    modifier = Modifier.testTag("inbox_select_all"),
                                     onClick = {
                                         showBulkMenu = false
                                         onSelectAllVisible()

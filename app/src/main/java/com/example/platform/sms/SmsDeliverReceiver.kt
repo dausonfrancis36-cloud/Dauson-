@@ -108,24 +108,29 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasContacts) return null
 
-        return runCatching {
-            val lookupUri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(address)
-            )
-            context.contentResolver.query(
-                lookupUri,
-                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor.getString(0)?.takeIf { it.isNotBlank() }
-                } else {
+        val candidates = ContactsDataSource.buildLookupCandidates(address)
+        for (candidate in candidates) {
+            val found = runCatching {
+                val lookupUri = Uri.withAppendedPath(
+                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                    Uri.encode(candidate)
+                )
+                context.contentResolver.query(
+                    lookupUri,
+                    arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                    null,
+                    null,
                     null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.trim()?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
                 }
-            }
-        }.getOrNull()
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
     }
 }

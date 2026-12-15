@@ -48,7 +48,8 @@ data class ChatUiState(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
-    val mutedUntilMillis: Long? = null
+    val mutedUntilMillis: Long? = null,
+    val selectedMessageKeys: Set<String> = emptySet()
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress.ifBlank { address }
@@ -58,6 +59,9 @@ data class ChatUiState(
 
     val conversationKey: String
         get() = ConversationKeyHelper.keyFor(address, threadId)
+
+    val isSelectionMode: Boolean
+        get() = selectedMessageKeys.isNotEmpty()
 }
 
 class ChatViewModel(
@@ -73,6 +77,7 @@ class ChatViewModel(
     private val _isSending = MutableStateFlow(false)
     private val _selectedSimId = MutableStateFlow<Int?>(null)
     private val _validationError = MutableStateFlow<String?>(null)
+    private val _selectedMessageKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
@@ -116,7 +121,8 @@ class ChatViewModel(
         _isSending,
         _selectedSimId,
         _validationError,
-        preferencesRepository.conversationManagement
+        preferencesRepository.conversationManagement,
+        _selectedMessageKeys
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<SmsMessage>
@@ -129,6 +135,11 @@ class ChatViewModel(
         val selectedSim = values[7] as Int?
         val validationError = values[8] as String?
         val mgmtPrefs = values[9] as ConversationManagementPrefs
+        @Suppress("UNCHECKED_CAST")
+        val rawSelectedMsgKeys = values[10] as Set<String>
+
+        val validMessageKeys = messages.map { it.selectionKey }.toSet()
+        val sanitizedSelectedMsgKeys = rawSelectedMsgKeys.intersect(validMessageKeys)
 
         val contact = smsRepository.resolveContactForAddress(address)
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
@@ -161,7 +172,8 @@ class ChatViewModel(
             isPinned = resolvedKey in mgmtPrefs.pinnedKeys,
             isArchived = resolvedKey in mgmtPrefs.archivedKeys,
             isMuted = isMuted,
-            mutedUntilMillis = if (isMuted) muteExpiry else null
+            mutedUntilMillis = if (isMuted) muteExpiry else null,
+            selectedMessageKeys = sanitizedSelectedMsgKeys
         )
     }.stateIn(
         scope = viewModelScope,
@@ -317,6 +329,53 @@ class ChatViewModel(
             val ok = smsRepository.deleteMessage(message.id, message.localTag, message.protocol)
             if (!ok) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
+            } else {
+                _selectedMessageKeys.value = _selectedMessageKeys.value - message.selectionKey
+            }
+        }
+    }
+
+    fun enterMessageSelection(message: SmsMessage) {
+        _selectedMessageKeys.value = _selectedMessageKeys.value + message.selectionKey
+    }
+
+    fun toggleMessageSelection(message: SmsMessage) {
+        val key = message.selectionKey
+        val current = _selectedMessageKeys.value
+        _selectedMessageKeys.value = if (key in current) current - key else current + key
+    }
+
+    fun selectAllMessages() {
+        _selectedMessageKeys.value = uiState.value.messages.map { it.selectionKey }.toSet()
+    }
+
+    fun clearMessageSelection() {
+        _selectedMessageKeys.value = emptySet()
+    }
+
+    fun deleteSelectedMessages() {
+        val state = uiState.value
+        val targets = state.messages.filter { it.selectionKey in state.selectedMessageKeys }
+        if (targets.isEmpty()) return
+        val hasPersistedTargets = targets.any { it.id > 0L }
+        val allPersisted = targets.all { it.id > 0L }
+        if (allPersisted && !state.isDefaultSmsApp) {
+            _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
+            return
+        }
+        viewModelScope.launch {
+            val deletedCount = smsRepository.deleteMessages(targets)
+            if (deletedCount <= 0) {
+                _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
+            } else {
+                _selectedMessageKeys.value = emptySet()
+                val message = when {
+                    hasPersistedTargets && !state.isDefaultSmsApp && deletedCount < targets.size ->
+                        "Removed local pending messages. Set Dauson SMS as default app to delete stored messages."
+                    deletedCount == 1 -> "Message deleted"
+                    else -> "Deleted $deletedCount messages"
+                }
+                _events.tryEmit(message)
             }
         }
     }

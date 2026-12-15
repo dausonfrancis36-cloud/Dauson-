@@ -178,7 +178,9 @@ fun ArchivedConversationsScreen(
                                 text = "${selectedArchived.size} selected",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("archived_selected_count"),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -237,6 +239,7 @@ fun ArchivedConversationsScreen(
                                     DropdownMenuItem(
                                         text = { Text("Select all") },
                                         leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                                        modifier = Modifier.testTag("archived_select_all"),
                                         onClick = {
                                             showBulkMenu = false
                                             onSelectAllArchived()

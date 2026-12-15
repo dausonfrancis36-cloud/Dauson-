@@ -179,6 +179,11 @@ class AndroidSmsRepository(
                     true,
                     contactsObserver
                 )
+                context.contentResolver.registerContentObserver(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    true,
+                    contactsObserver
+                )
                 contactsObserverRegistered = true
             }
         }
@@ -195,6 +200,9 @@ class AndroidSmsRepository(
                 loadContactsOnly()
             } else {
                 _contacts.value = emptyList()
+                synchronized(contactByNormalizedKey) {
+                    contactByNormalizedKey.clear()
+                }
             }
             return
         }
@@ -206,11 +214,32 @@ class AndroidSmsRepository(
                 val smsList = queryAllSmsMessages()
                 val mmsList = withContext(Dispatchers.IO) { MmsController.queryAllMmsMessages(context) }
                 val combined = (smsList + mmsList).sortedByDescending { it.timestamp }
+                if (snapshot.hasReadContacts) {
+                    resolveMissingContactsViaLookup(combined)
+                }
                 SmsDeliveryTracker.pruneMatchedMessages(combined)
                 _allMessages.value = combined
                 rebuildConversationsFromCache()
             } finally {
                 _isLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun resolveMissingContactsViaLookup(messages: List<SmsMessage>) = withContext(Dispatchers.IO) {
+        val checkedKeys = HashSet<String>()
+        for (msg in messages) {
+            val rawAddress = msg.address.trim()
+            if (rawAddress.isBlank()) continue
+            val key = ContactsDataSource.normalizePhoneKey(rawAddress)
+            if (key.isBlank() || !checkedKeys.add(key)) continue
+            val alreadyCached = synchronized(contactByNormalizedKey) {
+                contactByNormalizedKey.containsKey(key)
+            }
+            if (alreadyCached) continue
+            val lookedUp = contactsDataSource.lookupContactByPhoneLookup(rawAddress) ?: continue
+            synchronized(contactByNormalizedKey) {
+                contactByNormalizedKey[key] = lookedUp
             }
         }
     }
@@ -221,10 +250,24 @@ class AndroidSmsRepository(
         synchronized(contactByNormalizedKey) {
             contactByNormalizedKey.clear()
             for (contact in loadedContacts) {
-                if (contact.normalizedNumber.isNotBlank() &&
-                    !contactByNormalizedKey.containsKey(contact.normalizedNumber)
-                ) {
-                    contactByNormalizedKey[contact.normalizedNumber] = contact
+                val keys = buildList {
+                    if (contact.normalizedNumber.isNotBlank()) add(contact.normalizedNumber)
+                    val fallbackKey = ContactsDataSource.normalizePhoneKey(contact.phoneNumber)
+                    if (fallbackKey.isNotBlank()) add(fallbackKey)
+                }.distinct()
+                for (key in keys) {
+                    val existing = contactByNormalizedKey[key]
+                    val contactHasName = contact.displayName != contact.phoneNumber
+                    val existingHasName = existing != null && existing.displayName != existing.phoneNumber
+                    val shouldReplace = when {
+                        existing == null -> true
+                        !existingHasName && contactHasName -> true
+                        existingHasName == contactHasName && existing.photoUri == null && contact.photoUri != null -> true
+                        else -> false
+                    }
+                    if (shouldReplace) {
+                        contactByNormalizedKey[key] = contact
+                    }
                 }
             }
         }
@@ -710,33 +753,43 @@ class AndroidSmsRepository(
         }
     }
 
-    override suspend fun deleteThread(threadId: Long): Boolean = withContext(Dispatchers.IO) {
-        if (threadId <= 0L) return@withContext false
-        SmsDeliveryTracker.removeByThread(threadId)
-        if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
+    override suspend fun deleteThread(threadId: Long): Boolean =
+        deleteThreads(listOf(threadId)).contains(threadId)
 
-        val deleted = runCatching {
-            val uri: Uri = ContentUris.withAppendedId(Telephony.Sms.Conversations.CONTENT_URI, threadId)
-            val rows = context.contentResolver.delete(uri, null, null)
-            val mmsRows = context.contentResolver.delete(
-                Telephony.Mms.CONTENT_URI,
-                "${Telephony.Mms.THREAD_ID} = ?",
-                arrayOf(threadId.toString())
-            )
-            if (rows == 0 && mmsRows == 0) {
-                context.contentResolver.delete(
-                    Telephony.Sms.CONTENT_URI,
-                    "${Telephony.Sms.THREAD_ID} = ?",
+    override suspend fun deleteThreads(threadIds: Collection<Long>): Set<Long> = withContext(Dispatchers.IO) {
+        val distinctIds = threadIds.filter { it > 0L }.distinct()
+        if (distinctIds.isEmpty()) return@withContext emptySet()
+        distinctIds.forEach { SmsDeliveryTracker.removeByThread(it) }
+        if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext emptySet()
+
+        val deletedIds = mutableSetOf<Long>()
+        for (threadId in distinctIds) {
+            val deleted = runCatching {
+                val uri: Uri = ContentUris.withAppendedId(Telephony.Sms.Conversations.CONTENT_URI, threadId)
+                val rows = context.contentResolver.delete(uri, null, null)
+                val mmsRows = context.contentResolver.delete(
+                    Telephony.Mms.CONTENT_URI,
+                    "${Telephony.Mms.THREAD_ID} = ?",
                     arrayOf(threadId.toString())
                 )
-            } else {
-                rows + mmsRows
+                if (rows == 0 && mmsRows == 0) {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms.THREAD_ID} = ?",
+                        arrayOf(threadId.toString())
+                    )
+                } else {
+                    rows + mmsRows
+                }
+            }.getOrDefault(0)
+            if (deleted > 0) {
+                deletedIds.add(threadId)
             }
-        }.getOrDefault(0)
-        if (deleted > 0) {
+        }
+        if (deletedIds.isNotEmpty()) {
             refreshAll()
         }
-        deleted > 0
+        deletedIds
     }
 
     override suspend fun deleteMessage(
@@ -763,6 +816,46 @@ class AndroidSmsRepository(
             refreshAll()
         }
         deleted > 0
+    }
+
+    override suspend fun deleteMessages(messages: List<SmsMessage>): Int = withContext(Dispatchers.IO) {
+        if (messages.isEmpty()) return@withContext 0
+        val distinctMessages = messages.distinctBy { it.selectionKey }
+        val isDefault = DefaultSmsHelper.isDefaultSmsApp(context)
+
+        var deletedCount = 0
+        var deletedPersisted = false
+        for (msg in distinctMessages) {
+            var removedLocalOnly = false
+            if (!msg.localTag.isNullOrBlank()) {
+                val hadPending = SmsDeliveryTracker.pendingMessages.value.any { it.localTag == msg.localTag }
+                SmsDeliveryTracker.removeByTag(msg.localTag)
+                if (hadPending && msg.id <= 0L) {
+                    removedLocalOnly = true
+                }
+            }
+            if (msg.id > 0L && isDefault) {
+                val rows = runCatching {
+                    val baseUri = if (msg.protocol == MessageProtocol.MMS) {
+                        "content://mms".toUri()
+                    } else {
+                        Telephony.Sms.CONTENT_URI
+                    }
+                    val uri = ContentUris.withAppendedId(baseUri, msg.id)
+                    context.contentResolver.delete(uri, null, null)
+                }.getOrDefault(0)
+                if (rows > 0) {
+                    deletedCount += 1
+                    deletedPersisted = true
+                }
+            } else if (removedLocalOnly) {
+                deletedCount += 1
+            }
+        }
+        if (deletedPersisted) {
+            refreshAll()
+        }
+        deletedCount
     }
 
     private fun Cursor.safeString(index: Int): String? =
