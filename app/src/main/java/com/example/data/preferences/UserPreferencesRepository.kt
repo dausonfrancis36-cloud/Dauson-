@@ -17,8 +17,13 @@ import com.example.domain.model.ChatFontSizeOption
 import com.example.domain.model.ConversationKeyHelper
 import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.IncomingColorOption
+import com.example.domain.model.MessageProtocol
+import com.example.domain.model.MessageReactionType
 import com.example.domain.model.MessageSpacingOption
 import com.example.domain.model.OutgoingColorOption
+import com.example.domain.model.PendingMessageFingerprint
+import com.example.domain.model.ReplyReference
+import com.example.domain.model.SmsMessage
 import com.example.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -43,6 +48,10 @@ class UserPreferencesRepository(private val context: Context) {
         val NOTIFICATION_BANNER_DISMISSED = booleanPreferencesKey("notification_banner_dismissed")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         val CONVERSATION_MANAGEMENT_JSON = stringPreferencesKey("conversation_management_json")
+        val MESSAGE_REACTIONS_JSON = stringPreferencesKey("message_reactions_json")
+        val PENDING_MESSAGE_REACTIONS_JSON = stringPreferencesKey("pending_message_reactions_json")
+        val MESSAGE_REPLIES_JSON = stringPreferencesKey("message_replies_json")
+        val PENDING_MESSAGE_REPLIES_JSON = stringPreferencesKey("pending_message_replies_json")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
     }
 
@@ -83,6 +92,14 @@ class UserPreferencesRepository(private val context: Context) {
 
     val conversationManagement: Flow<ConversationManagementPrefs> = context.swiftSmsDataStore.data.map { prefs ->
         decodeConversationManagement(prefs[Keys.CONVERSATION_MANAGEMENT_JSON])
+    }
+
+    val messageReactions: Flow<Map<String, MessageReactionType>> = context.swiftSmsDataStore.data.map { prefs ->
+        decodeReactionsMap(prefs[Keys.MESSAGE_REACTIONS_JSON])
+    }
+
+    val replyReferences: Flow<Map<String, ReplyReference>> = context.swiftSmsDataStore.data.map { prefs ->
+        decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON])
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -310,6 +327,237 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun toggleMessageReaction(
+        messageKey: String,
+        reaction: MessageReactionType,
+        pendingFingerprint: PendingMessageFingerprint? = null
+    ) {
+        if (messageKey.isBlank()) return
+        context.swiftSmsDataStore.edit { prefs ->
+            val current = decodeReactionsMap(prefs[Keys.MESSAGE_REACTIONS_JSON]).toMutableMap()
+            val pending = decodePendingReactionsList(prefs[Keys.PENDING_MESSAGE_REACTIONS_JSON]).toMutableList()
+            val existing = current[messageKey]
+            if (existing == reaction) {
+                current.remove(messageKey)
+                pending.removeAll { it.tempKey == messageKey }
+            } else {
+                current[messageKey] = reaction
+                pending.removeAll { it.tempKey == messageKey }
+                if (pendingFingerprint != null && messageKey.startsWith("tag_")) {
+                    pending.add(
+                        PendingReactionEntry(
+                            tempKey = messageKey,
+                            reaction = reaction,
+                            fingerprint = pendingFingerprint
+                        )
+                    )
+                }
+            }
+            writeReactionsState(prefs, current, pending)
+        }
+    }
+
+    suspend fun removeMessageReaction(messageKey: String) {
+        if (messageKey.isBlank()) return
+        context.swiftSmsDataStore.edit { prefs ->
+            val current = decodeReactionsMap(prefs[Keys.MESSAGE_REACTIONS_JSON]).toMutableMap()
+            val pending = decodePendingReactionsList(prefs[Keys.PENDING_MESSAGE_REACTIONS_JSON]).toMutableList()
+            val removedReaction = current.remove(messageKey) != null
+            val removedPending = pending.removeAll { it.tempKey == messageKey }
+            if (removedReaction || removedPending) {
+                writeReactionsState(prefs, current, pending)
+            }
+        }
+    }
+
+    suspend fun removeAnnotationsForKeys(messageKeys: Collection<String>) {
+        if (messageKeys.isEmpty()) return
+        val keySet = messageKeys.toSet()
+        context.swiftSmsDataStore.edit { prefs ->
+            val currentReactions = decodeReactionsMap(prefs[Keys.MESSAGE_REACTIONS_JSON]).toMutableMap()
+            val pendingReactions = decodePendingReactionsList(prefs[Keys.PENDING_MESSAGE_REACTIONS_JSON]).toMutableList()
+            var reactionsChanged = false
+            keySet.forEach { key ->
+                if (currentReactions.remove(key) != null) reactionsChanged = true
+            }
+            if (pendingReactions.removeAll { it.tempKey in keySet }) reactionsChanged = true
+            if (reactionsChanged) {
+                writeReactionsState(prefs, currentReactions, pendingReactions)
+            }
+
+            val currentReplies = decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON]).toMutableMap()
+            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON]).toMutableList()
+            var repliesChanged = false
+            keySet.forEach { key ->
+                if (currentReplies.remove(key) != null) repliesChanged = true
+            }
+            if (pendingReplies.removeAll { it.tempKey in keySet }) repliesChanged = true
+            if (repliesChanged) {
+                writeRepliesState(prefs, currentReplies, pendingReplies)
+            }
+        }
+    }
+
+    suspend fun savePendingReplyReference(
+        fingerprint: PendingMessageFingerprint,
+        replyReference: ReplyReference,
+        targetFingerprint: PendingMessageFingerprint? = null
+    ) {
+        context.swiftSmsDataStore.edit { prefs ->
+            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON]).toMutableList()
+            pendingReplies.removeAll {
+                it.fingerprint == fingerprint && it.replyReference.replyToKey == replyReference.replyToKey
+            }
+            pendingReplies.add(
+                PendingReplyEntry(
+                    tempKey = null,
+                    replyReference = replyReference,
+                    fingerprint = fingerprint,
+                    targetFingerprint = targetFingerprint
+                )
+            )
+            val currentReplies = decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON])
+            writeRepliesState(prefs, currentReplies, pendingReplies)
+        }
+    }
+
+    suspend fun discardPendingReplyReference(fingerprint: PendingMessageFingerprint) {
+        context.swiftSmsDataStore.edit { prefs ->
+            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON]).toMutableList()
+            if (pendingReplies.removeAll { it.fingerprint == fingerprint }) {
+                val currentReplies = decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON])
+                writeRepliesState(prefs, currentReplies, pendingReplies)
+            }
+        }
+    }
+
+    suspend fun resolvePendingReactionsForMessages(messages: List<SmsMessage>) {
+        resolvePendingAnnotationsForMessages(messages)
+    }
+
+    suspend fun resolvePendingAnnotationsForMessages(messages: List<SmsMessage>) {
+        if (messages.isEmpty()) return
+        val persisted = messages.filter { it.id > 0L }
+        val outgoingCandidates = messages.filter { it.type.isOutgoing }
+        context.swiftSmsDataStore.edit { prefs ->
+            if (persisted.isNotEmpty()) {
+                val pending = decodePendingReactionsList(prefs[Keys.PENDING_MESSAGE_REACTIONS_JSON]).toMutableList()
+                if (pending.isNotEmpty()) {
+                    val reactions = decodeReactionsMap(prefs[Keys.MESSAGE_REACTIONS_JSON]).toMutableMap()
+                    var changed = false
+                    val iterator = pending.iterator()
+                    while (iterator.hasNext()) {
+                        val entry = iterator.next()
+                        val matched = persisted.firstOrNull { entry.fingerprint.matchesPersisted(it) } ?: continue
+                        val stableKey = matched.selectionKey
+                        val reactionToMove = reactions.remove(entry.tempKey) ?: entry.reaction
+                        reactions.putIfAbsent(stableKey, reactionToMove)
+                        iterator.remove()
+                        changed = true
+                    }
+                    if (changed) {
+                        writeReactionsState(prefs, reactions, pending)
+                    }
+                }
+            }
+
+            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON]).toMutableList()
+            if (pendingReplies.isNotEmpty()) {
+                val replies = decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON]).toMutableMap()
+                var changed = false
+                val iterator = pendingReplies.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+
+                    // Resolve original target key if it transitioned from tag_... to persisted ID
+                    val upgradedTargetKey = entry.targetFingerprint?.let { tfp ->
+                        persisted.firstOrNull { tfp.matchesPersisted(it) }?.selectionKey
+                    }
+                    val effectiveReplyRef = if (upgradedTargetKey != null &&
+                        upgradedTargetKey != entry.replyReference.replyToKey
+                    ) {
+                        entry.replyReference.copy(replyToKey = upgradedTargetKey)
+                    } else {
+                        entry.replyReference
+                    }
+
+                    val persistedMatch = persisted.firstOrNull {
+                        it.type.isOutgoing && entry.fingerprint.matchesMessage(it, requirePersisted = true)
+                    }
+                    if (persistedMatch != null) {
+                        val stableKey = persistedMatch.selectionKey
+                        entry.tempKey?.let { replies.remove(it) }
+                        replies[stableKey] = effectiveReplyRef
+                        iterator.remove()
+                        changed = true
+                    } else if (entry.tempKey == null) {
+                        val pendingMatch = outgoingCandidates.firstOrNull {
+                            it.id <= 0L &&
+                                !it.localTag.isNullOrBlank() &&
+                                entry.fingerprint.matchesMessage(it, requirePersisted = false)
+                        }
+                        if (pendingMatch != null) {
+                            val tempKey = pendingMatch.selectionKey
+                            replies[tempKey] = effectiveReplyRef
+                            val idx = pendingReplies.indexOf(entry)
+                            if (idx >= 0) {
+                                pendingReplies[idx] = entry.copy(
+                                    tempKey = tempKey,
+                                    replyReference = effectiveReplyRef
+                                )
+                            }
+                            changed = true
+                        }
+                    } else if (effectiveReplyRef != entry.replyReference) {
+                        replies[entry.tempKey] = effectiveReplyRef
+                        val idx = pendingReplies.indexOf(entry)
+                        if (idx >= 0) {
+                            pendingReplies[idx] = entry.copy(replyReference = effectiveReplyRef)
+                        }
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    writeRepliesState(prefs, replies, pendingReplies)
+                }
+            }
+        }
+    }
+
+    private fun writeRepliesState(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        replies: Map<String, ReplyReference>,
+        pending: List<PendingReplyEntry>
+    ) {
+        if (replies.isEmpty()) {
+            prefs.remove(Keys.MESSAGE_REPLIES_JSON)
+        } else {
+            prefs[Keys.MESSAGE_REPLIES_JSON] = encodeRepliesMap(replies)
+        }
+        if (pending.isEmpty()) {
+            prefs.remove(Keys.PENDING_MESSAGE_REPLIES_JSON)
+        } else {
+            prefs[Keys.PENDING_MESSAGE_REPLIES_JSON] = encodePendingRepliesList(pending)
+        }
+    }
+
+    private fun writeReactionsState(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        reactions: Map<String, MessageReactionType>,
+        pending: List<PendingReactionEntry>
+    ) {
+        if (reactions.isEmpty()) {
+            prefs.remove(Keys.MESSAGE_REACTIONS_JSON)
+        } else {
+            prefs[Keys.MESSAGE_REACTIONS_JSON] = encodeReactionsMap(reactions)
+        }
+        if (pending.isEmpty()) {
+            prefs.remove(Keys.PENDING_MESSAGE_REACTIONS_JSON)
+        } else {
+            prefs[Keys.PENDING_MESSAGE_REACTIONS_JSON] = encodePendingReactionsList(pending)
+        }
+    }
+
     private fun decodeConversationManagement(raw: String?): ConversationManagementPrefs {
         if (raw.isNullOrBlank()) return ConversationManagementPrefs()
         return runCatching {
@@ -390,8 +638,209 @@ class UserPreferencesRepository(private val context: Context) {
         return arr.toString()
     }
 
+    private fun decodeReactionsMap(raw: String?): Map<String, MessageReactionType> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val reaction = MessageReactionType.fromName(obj.optString(key))
+                    if (key.isNotBlank() && reaction != null) {
+                        put(key, reaction)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeReactionsMap(map: Map<String, MessageReactionType>): String {
+        val obj = org.json.JSONObject()
+        map.forEach { (key, reaction) ->
+            obj.put(key, reaction.name)
+        }
+        return obj.toString()
+    }
+
+    private fun decodePendingReactionsList(raw: String?): List<PendingReactionEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val tempKey = obj.optString("tempKey").trim()
+                    val reaction = MessageReactionType.fromName(obj.optString("reaction")) ?: continue
+                    val addr = obj.optString("addr").trim()
+                    val body = obj.optString("body")
+                    val ts = obj.optLong("ts", 0L)
+                    val protocol = runCatching {
+                        MessageProtocol.valueOf(obj.optString("protocol"))
+                    }.getOrDefault(MessageProtocol.SMS)
+                    if (tempKey.isNotBlank() && ts > 0L) {
+                        add(
+                            PendingReactionEntry(
+                                tempKey = tempKey,
+                                reaction = reaction,
+                                fingerprint = PendingMessageFingerprint(
+                                    normalizedAddress = addr,
+                                    body = body,
+                                    timestamp = ts,
+                                    protocol = protocol
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePendingReactionsList(list: List<PendingReactionEntry>): String {
+        val arr = org.json.JSONArray()
+        list.forEach { entry ->
+            val obj = org.json.JSONObject().apply {
+                put("tempKey", entry.tempKey)
+                put("reaction", entry.reaction.name)
+                put("addr", entry.fingerprint.normalizedAddress)
+                put("body", entry.fingerprint.body)
+                put("ts", entry.fingerprint.timestamp)
+                put("protocol", entry.fingerprint.protocol.name)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeRepliesMap(raw: String?): Map<String, ReplyReference> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val item = obj.optJSONObject(key) ?: continue
+                    val ref = decodeReplyReference(item) ?: continue
+                    if (key.isNotBlank()) {
+                        put(key, ref)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeRepliesMap(map: Map<String, ReplyReference>): String {
+        val obj = org.json.JSONObject()
+        map.forEach { (key, ref) ->
+            obj.put(key, encodeReplyReference(ref))
+        }
+        return obj.toString()
+    }
+
+    private fun decodePendingRepliesList(raw: String?): List<PendingReplyEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val tempKey = obj.optString("tempKey").trim().takeIf { it.isNotEmpty() }
+                    val refObj = obj.optJSONObject("ref") ?: continue
+                    val ref = decodeReplyReference(refObj) ?: continue
+                    val fpObj = obj.optJSONObject("fp") ?: continue
+                    val fp = decodeFingerprint(fpObj) ?: continue
+                    val targetFp = obj.optJSONObject("targetFp")?.let { decodeFingerprint(it) }
+                    add(
+                        PendingReplyEntry(
+                            tempKey = tempKey,
+                            replyReference = ref,
+                            fingerprint = fp,
+                            targetFingerprint = targetFp
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePendingRepliesList(list: List<PendingReplyEntry>): String {
+        val arr = org.json.JSONArray()
+        list.forEach { entry ->
+            val obj = org.json.JSONObject().apply {
+                if (!entry.tempKey.isNullOrBlank()) put("tempKey", entry.tempKey)
+                put("ref", encodeReplyReference(entry.replyReference))
+                put("fp", encodeFingerprint(entry.fingerprint))
+                entry.targetFingerprint?.let { put("targetFp", encodeFingerprint(it)) }
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeReplyReference(obj: org.json.JSONObject): ReplyReference? {
+        val replyToKey = obj.optString("replyToKey").trim()
+        if (replyToKey.isBlank()) return null
+        return ReplyReference(
+            replyToKey = replyToKey,
+            replyToThreadId = obj.optLong("replyToThreadId", -1L),
+            quotedSender = obj.optString("quotedSender").trim(),
+            quotedBody = obj.optString("quotedBody"),
+            attachmentSummary = obj.optString("attachmentSummary").trim().takeIf { it.isNotEmpty() },
+            wirePrefix = obj.optString("wirePrefix")
+        )
+    }
+
+    private fun encodeReplyReference(ref: ReplyReference): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            put("replyToKey", ref.replyToKey)
+            put("replyToThreadId", ref.replyToThreadId)
+            put("quotedSender", ref.quotedSender)
+            put("quotedBody", ref.quotedBody)
+            if (!ref.attachmentSummary.isNullOrBlank()) put("attachmentSummary", ref.attachmentSummary)
+            if (ref.wirePrefix.isNotEmpty()) put("wirePrefix", ref.wirePrefix)
+        }
+
+    private fun decodeFingerprint(obj: org.json.JSONObject): PendingMessageFingerprint? {
+        val addr = obj.optString("addr").trim()
+        val body = obj.optString("body")
+        val ts = obj.optLong("ts", 0L)
+        if (ts <= 0L) return null
+        val protocol = runCatching {
+            MessageProtocol.valueOf(obj.optString("protocol"))
+        }.getOrDefault(MessageProtocol.SMS)
+        return PendingMessageFingerprint(
+            normalizedAddress = addr,
+            body = body,
+            timestamp = ts,
+            protocol = protocol
+        )
+    }
+
+    private fun encodeFingerprint(fp: PendingMessageFingerprint): org.json.JSONObject =
+        org.json.JSONObject().apply {
+            put("addr", fp.normalizedAddress)
+            put("body", fp.body)
+            put("ts", fp.timestamp)
+            put("protocol", fp.protocol.name)
+        }
+
     private fun sanitizeKey(raw: String): String =
         raw.filter { it.isLetterOrDigit() || it == '_' }.ifEmpty { "unknown" }
+
+    private data class PendingReactionEntry(
+        val tempKey: String,
+        val reaction: MessageReactionType,
+        val fingerprint: PendingMessageFingerprint
+    )
+
+    private data class PendingReplyEntry(
+        val tempKey: String?,
+        val replyReference: ReplyReference,
+        val fingerprint: PendingMessageFingerprint,
+        val targetFingerprint: PendingMessageFingerprint?
+    )
 
     private companion object {
         const val MAX_SEARCH_HISTORY = 10

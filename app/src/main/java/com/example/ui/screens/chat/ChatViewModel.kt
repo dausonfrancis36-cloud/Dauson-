@@ -14,9 +14,14 @@ import com.example.domain.model.CellularStatus
 import com.example.domain.model.ConversationKeyHelper
 import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MessageProtocol
+import com.example.domain.model.MessageReactionType
 import com.example.domain.model.MessageType
 import com.example.domain.model.MmsCompatibility
 import com.example.domain.model.MuteDurationOption
+import com.example.domain.model.PendingMessageFingerprint
+import com.example.domain.model.QuotedReplyFormatter
+import com.example.domain.model.ReplyReference
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import com.example.domain.conversation.ConversationStateManager
@@ -49,7 +54,10 @@ data class ChatUiState(
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
     val mutedUntilMillis: Long? = null,
-    val selectedMessageKeys: Set<String> = emptySet()
+    val selectedMessageKeys: Set<String> = emptySet(),
+    val reactionsByMessageKey: Map<String, MessageReactionType> = emptyMap(),
+    val replyTarget: SmsMessage? = null,
+    val replyReferencesByMessageKey: Map<String, ReplyReference> = emptyMap()
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress.ifBlank { address }
@@ -78,6 +86,7 @@ class ChatViewModel(
     private val _selectedSimId = MutableStateFlow<Int?>(null)
     private val _validationError = MutableStateFlow<String?>(null)
     private val _selectedMessageKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _replyTarget = MutableStateFlow<SmsMessage?>(null)
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
@@ -126,6 +135,7 @@ class ChatViewModel(
                         smsRepository.markThreadAsRead(unreadThreadId)
                     }
                 }
+                preferencesRepository.resolvePendingAnnotationsForMessages(list)
             }
         }
     }
@@ -141,7 +151,10 @@ class ChatViewModel(
         _selectedSimId,
         _validationError,
         preferencesRepository.conversationManagement,
-        _selectedMessageKeys
+        _selectedMessageKeys,
+        preferencesRepository.messageReactions,
+        _replyTarget,
+        preferencesRepository.replyReferences
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<SmsMessage>
@@ -156,9 +169,17 @@ class ChatViewModel(
         val mgmtPrefs = values[9] as ConversationManagementPrefs
         @Suppress("UNCHECKED_CAST")
         val rawSelectedMsgKeys = values[10] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val reactionsMap = values[11] as Map<String, MessageReactionType>
+        val rawReplyTarget = values[12] as SmsMessage?
+        @Suppress("UNCHECKED_CAST")
+        val repliesMap = values[13] as Map<String, ReplyReference>
 
         val validMessageKeys = messages.map { it.selectionKey }.toSet()
         val sanitizedSelectedMsgKeys = rawSelectedMsgKeys.intersect(validMessageKeys)
+        val sanitizedReplyTarget = rawReplyTarget?.let { target ->
+            messages.firstOrNull { it.selectionKey == target.selectionKey }
+        }
 
         val contact = smsRepository.resolveContactForAddress(address)
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
@@ -192,7 +213,10 @@ class ChatViewModel(
             isArchived = resolvedKey in mgmtPrefs.archivedKeys,
             isMuted = isMuted,
             mutedUntilMillis = if (isMuted) muteExpiry else null,
-            selectedMessageKeys = sanitizedSelectedMsgKeys
+            selectedMessageKeys = sanitizedSelectedMsgKeys,
+            reactionsByMessageKey = reactionsMap.filterKeys { it in validMessageKeys },
+            replyTarget = sanitizedReplyTarget,
+            replyReferencesByMessageKey = repliesMap.filterKeys { it in validMessageKeys }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -274,11 +298,14 @@ class ChatViewModel(
             return
         }
 
+        val activeReplyTarget = currentState.replyTarget
+
         viewModelScope.launch {
             _isSending.value = true
             _validationError.value = null
             _inputText.value = ""
             _pendingAttachments.value = emptyList()
+            _replyTarget.value = null
             preferencesRepository.saveDraft(draftKey, "")
 
             val hasMmsMedia = attachments.any {
@@ -288,36 +315,91 @@ class ChatViewModel(
                     it.kind == AttachmentKind.VCARD
             }
 
+            val baseBody = if (!hasMmsMedia && attachments.any { it.kind == AttachmentKind.LOCATION }) {
+                buildString {
+                    if (textToSend.isNotBlank()) appendLine(textToSend)
+                    attachments.filter { it.kind == AttachmentKind.LOCATION }.forEach { loc ->
+                        append("📍 ").append(loc.displayName)
+                        loc.locationLink?.let { append("\n").append(it) }
+                    }
+                }.trim()
+            } else {
+                textToSend
+            }
+
+            val replyRef = activeReplyTarget?.let { target ->
+                QuotedReplyFormatter.buildReplyReference(
+                    target = target,
+                    targetExistingReply = currentState.replyReferencesByMessageKey[target.selectionKey],
+                    contactName = currentState.contactName,
+                    formattedAddress = currentState.formattedAddress
+                )
+            }
+
+            val wireBody = if (replyRef != null) {
+                if (baseBody.isNotBlank()) {
+                    replyRef.wirePrefix + baseBody
+                } else {
+                    replyRef.wirePrefix.trimEnd()
+                }
+            } else {
+                baseBody
+            }
+
+            val dispatchTimestamp = System.currentTimeMillis()
+            val pendingReplyFingerprint = if (replyRef != null) {
+                PendingMessageFingerprint(
+                    normalizedAddress = ContactsDataSource.normalizePhoneKey(address).ifBlank { address.trim() },
+                    body = wireBody.trim(),
+                    timestamp = dispatchTimestamp,
+                    protocol = if (hasMmsMedia) MessageProtocol.MMS else MessageProtocol.SMS
+                )
+            } else {
+                null
+            }
+            val targetFingerprint = if (activeReplyTarget != null && activeReplyTarget.id <= 0L) {
+                PendingMessageFingerprint.fromMessage(activeReplyTarget)
+            } else {
+                null
+            }
+            if (replyRef != null && pendingReplyFingerprint != null) {
+                preferencesRepository.savePendingReplyReference(
+                    fingerprint = pendingReplyFingerprint,
+                    replyReference = replyRef,
+                    targetFingerprint = targetFingerprint
+                )
+            }
+
             val result = if (hasMmsMedia) {
                 smsRepository.sendMms(
                     address = address,
-                    body = textToSend,
+                    body = wireBody,
                     attachments = attachments,
                     existingThreadId = currentState.threadId,
                     subscriptionId = currentState.selectedSimId
                 )
             } else {
-                val composedBody = if (attachments.any { it.kind == AttachmentKind.LOCATION }) {
-                    buildString {
-                        if (textToSend.isNotBlank()) appendLine(textToSend)
-                        attachments.filter { it.kind == AttachmentKind.LOCATION }.forEach { loc ->
-                            append("📍 ").append(loc.displayName)
-                            loc.locationLink?.let { append("\n").append(it) }
-                        }
-                    }.trim()
-                } else {
-                    textToSend
-                }
                 smsRepository.sendSms(
                     address = address,
-                    body = composedBody,
+                    body = wireBody,
                     existingThreadId = currentState.threadId,
                     subscriptionId = currentState.selectedSimId
                 )
             }
 
             _isSending.value = false
-            result.onFailure { err ->
+            result.onSuccess {
+                if (replyRef != null) {
+                    val latestMessages = smsRepository.observeMessages(initialThreadId, address).first()
+                    preferencesRepository.resolvePendingAnnotationsForMessages(latestMessages)
+                }
+            }.onFailure { err ->
+                if (pendingReplyFingerprint != null) {
+                    preferencesRepository.discardPendingReplyReference(pendingReplyFingerprint)
+                }
+                if (_replyTarget.value == null && activeReplyTarget != null) {
+                    _replyTarget.value = activeReplyTarget
+                }
                 // Restore message text and attachments if pre-flight failed before dispatch
                 if (_inputText.value.isEmpty() && rawBody.isNotEmpty()) {
                     _inputText.value = rawBody
@@ -349,9 +431,42 @@ class ChatViewModel(
             if (!ok) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
             } else {
+                preferencesRepository.removeAnnotationsForKeys(listOf(message.selectionKey))
                 _selectedMessageKeys.value = _selectedMessageKeys.value - message.selectionKey
             }
         }
+    }
+
+    fun toggleReaction(message: SmsMessage, reaction: MessageReactionType) {
+        viewModelScope.launch {
+            val fingerprint = if (message.id <= 0L) {
+                PendingMessageFingerprint.fromMessage(message)
+            } else {
+                null
+            }
+            preferencesRepository.toggleMessageReaction(
+                messageKey = message.selectionKey,
+                reaction = reaction,
+                pendingFingerprint = fingerprint
+            )
+            _selectedMessageKeys.value = emptySet()
+        }
+    }
+
+    fun removeReaction(message: SmsMessage) {
+        viewModelScope.launch {
+            preferencesRepository.removeMessageReaction(message.selectionKey)
+            _selectedMessageKeys.value = emptySet()
+        }
+    }
+
+    fun startReplyToMessage(message: SmsMessage) {
+        _replyTarget.value = message
+        _selectedMessageKeys.value = emptySet()
+    }
+
+    fun cancelReply() {
+        _replyTarget.value = null
     }
 
     fun enterMessageSelection(message: SmsMessage) {
@@ -387,6 +502,8 @@ class ChatViewModel(
             if (deletedCount <= 0) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
             } else {
+                val removedKeys = targets.map { it.selectionKey }
+                preferencesRepository.removeAnnotationsForKeys(removedKeys)
                 _selectedMessageKeys.value = emptySet()
                 val message = when {
                     hasPersistedTargets && !state.isDefaultSmsApp && deletedCount < targets.size ->

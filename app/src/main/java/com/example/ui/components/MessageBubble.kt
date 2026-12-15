@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -54,6 +55,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +67,9 @@ import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.DeliveryStatus
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageProtocol
+import com.example.domain.model.MessageReactionType
+import com.example.domain.model.QuotedReplyFormatter
+import com.example.domain.model.ReplyReference
 import com.example.domain.model.SmsMessage
 import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.LocalSwiftSmsColors
@@ -102,6 +109,10 @@ fun MessageBubble(
     isSearchHighlighted: Boolean = false,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
+    reaction: MessageReactionType? = null,
+    onReactionClick: () -> Unit = {},
+    replyReference: ReplyReference? = null,
+    onQuotedReplyClick: () -> Unit = {},
     onEnterSelection: () -> Unit = {},
     onToggleSelect: () -> Unit = {},
     appearance: ChatAppearancePreferences = LocalChatAppearance.current
@@ -264,7 +275,28 @@ fun MessageBubble(
                     )
                     .testTag("message_bubble_${message.selectionKey}")
             ) {
+                val displayBody = remember(message.body, replyReference) {
+                    QuotedReplyFormatter.displayBody(message, replyReference)
+                }
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    if (replyReference != null) {
+                        QuotedReplyBubbleCard(
+                            replyReference = replyReference,
+                            textColor = textColor,
+                            onClick = {
+                                if (selectionMode) {
+                                    onToggleSelect()
+                                } else {
+                                    onQuotedReplyClick()
+                                }
+                            },
+                            modifier = Modifier.testTag("quoted_reply_card_${message.selectionKey}")
+                        )
+                        if (message.attachments.isNotEmpty() || displayBody.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                    }
+
                     if (message.attachments.isNotEmpty()) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -284,20 +316,58 @@ fun MessageBubble(
                                 )
                             }
                         }
-                        if (message.body.isNotBlank()) {
+                        if (displayBody.isNotBlank()) {
                             Spacer(modifier = Modifier.height(8.dp))
                         }
                     }
 
-                    if (message.body.isNotBlank()) {
+                    if (displayBody.isNotBlank()) {
                         Text(
-                            text = message.body,
+                            text = displayBody,
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = appearance.fontSize.bodySp.sp,
                                 lineHeight = appearance.fontSize.lineHeightSp.sp
                             ),
                             color = textColor,
                             modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            if (reaction != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 2.dp,
+                    shadowElevation = 1.dp,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .padding(
+                            top = 2.dp,
+                            start = if (isOutgoing) 0.dp else 8.dp,
+                            end = if (isOutgoing) 8.dp else 0.dp
+                        )
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (selectionMode) onToggleSelect() else onReactionClick()
+                        }
+                        .semantics {
+                            contentDescription = "${reaction.label} reaction saved on this device. Tap to change or remove."
+                        }
+                        .testTag("message_reaction_badge_${message.selectionKey}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = reaction.emoji,
+                            fontSize = 14.sp
                         )
                     }
                 }
@@ -389,6 +459,58 @@ fun MessageBubble(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotedReplyBubbleCard(
+    replyReference: ReplyReference,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = textColor.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = "Replying to ${replyReference.quotedSender}: ${replyReference.displaySnippet}. Tap to view original message."
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(textColor.copy(alpha = 0.85f))
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = replyReference.quotedSender.ifBlank { "Message" },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = replyReference.displaySnippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor.copy(alpha = 0.82f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

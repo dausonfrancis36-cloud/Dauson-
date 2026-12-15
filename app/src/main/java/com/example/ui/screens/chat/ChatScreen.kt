@@ -16,9 +16,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Call
@@ -86,20 +90,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.sms.AttachmentResolver
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.MessageAttachment
+import com.example.domain.model.MessageReactionType
 import com.example.domain.model.MuteDurationOption
+import com.example.domain.model.QuotedReplyFormatter
+import com.example.domain.model.ReplyReference
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import com.example.ui.components.AttachmentPreviewStrip
@@ -150,6 +161,10 @@ fun ChatScreen(
     onSelectAllMessages: () -> Unit = {},
     onClearMessageSelection: () -> Unit = {},
     onDeleteSelectedMessages: () -> Unit = {},
+    onToggleReaction: (SmsMessage, MessageReactionType) -> Unit = { _, _ -> },
+    onRemoveReaction: (SmsMessage) -> Unit = {},
+    onStartReply: (SmsMessage) -> Unit = {},
+    onCancelReply: () -> Unit = {},
     highlightMessageKey: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -424,10 +439,11 @@ fun ChatScreen(
     }
 
     LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.isNotEmpty() && (highlightMessageKey.isNullOrBlank() || consumedHighlightKey)) {
-            if (highlightMessageKey.isNullOrBlank() || activeHighlightKey == null) {
-                listState.animateScrollToItem(uiState.messages.lastIndex)
-            }
+        if (uiState.messages.isNotEmpty() &&
+            activeHighlightKey == null &&
+            (highlightMessageKey.isNullOrBlank() || consumedHighlightKey)
+        ) {
+            listState.animateScrollToItem(uiState.messages.lastIndex)
         }
     }
 
@@ -453,8 +469,14 @@ fun ChatScreen(
                 Column(modifier = Modifier.statusBarsPadding()) {
                     if (inMessageSelectionMode) {
                         val copyableText = selectedMessages
-                            .mapNotNull { it.body.trim().takeIf { b -> b.isNotEmpty() } }
+                            .mapNotNull { msg ->
+                                QuotedReplyFormatter.displayBody(
+                                    msg,
+                                    uiState.replyReferencesByMessageKey[msg.selectionKey]
+                                ).trim().takeIf { b -> b.isNotEmpty() }
+                            }
                             .joinToString("\n\n")
+                        val singleSelectedForBar = selectedMessages.singleOrNull()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -480,6 +502,17 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (singleSelectedForBar != null) {
+                                IconButton(
+                                    onClick = { onStartReply(singleSelectedForBar) },
+                                    modifier = Modifier.testTag("chat_selection_reply")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                        contentDescription = "Reply to message"
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = onSelectAllMessages,
                                 modifier = Modifier.testTag("chat_selection_select_all")
@@ -523,6 +556,20 @@ fun ChatScreen(
                                     imageVector = Icons.Outlined.DeleteOutline,
                                     contentDescription = "Delete selected messages",
                                     tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        val singleSelectedMessage = selectedMessages.singleOrNull()
+                        AnimatedVisibility(visible = singleSelectedMessage != null) {
+                            if (singleSelectedMessage != null) {
+                                ReactionPickerBar(
+                                    activeReaction = uiState.reactionsByMessageKey[singleSelectedMessage.selectionKey],
+                                    onSelectReaction = { reaction ->
+                                        onToggleReaction(singleSelectedMessage, reaction)
+                                    },
+                                    onRemoveReaction = {
+                                        onRemoveReaction(singleSelectedMessage)
+                                    }
                                 )
                             }
                         }
@@ -767,9 +814,18 @@ fun ChatScreen(
             if (!inMessageSelectionMode) {
                 val hasAttachments = uiState.pendingAttachments.isNotEmpty()
                 val hasUnsupported = uiState.pendingAttachments.any { !it.canSendOverMms }
+                val replyPreview = uiState.replyTarget?.let { target ->
+                    QuotedReplyFormatter.buildReplyReference(
+                        target = target,
+                        targetExistingReply = uiState.replyReferencesByMessageKey[target.selectionKey],
+                        contactName = uiState.contactName,
+                        formattedAddress = uiState.formattedAddress
+                    )
+                }
                 ChatComposerBar(
                     inputText = uiState.inputText,
                     pendingAttachments = uiState.pendingAttachments,
+                    replyPreview = replyPreview,
                     isSending = uiState.isSending,
                     canSend = uiState.hasSendPermission &&
                         !hasUnsupported &&
@@ -778,6 +834,7 @@ fun ChatScreen(
                     availableSims = uiState.availableSims,
                     selectedSimId = uiState.selectedSimId,
                     validationError = uiState.validationError,
+                    onCancelReply = onCancelReply,
                     onAttachClick = { showAttachmentMenu = true },
                     onRemoveAttachment = onRemoveAttachment,
                     onShareExternal = { att -> shareAttachmentViaChooser(context, att) },
@@ -870,6 +927,8 @@ fun ChatScreen(
                         }
 
                         val msgKey = "${message.protocol.name}_${message.id}_${message.localTag.orEmpty()}"
+                        val reaction = uiState.reactionsByMessageKey[message.selectionKey]
+                        val replyReference = uiState.replyReferencesByMessageKey[message.selectionKey]
                         MessageBubble(
                             message = message,
                             isFirstInGroup = isFirstInGroup,
@@ -878,13 +937,40 @@ fun ChatScreen(
                             isSearchHighlighted = activeHighlightKey == msgKey,
                             selectionMode = inMessageSelectionMode,
                             isSelected = message.selectionKey in uiState.selectedMessageKeys,
+                            reaction = reaction,
+                            onReactionClick = { onEnterMessageSelection(message) },
+                            replyReference = replyReference,
+                            onQuotedReplyClick = {
+                                val ref = replyReference
+                                if (ref != null) {
+                                    val targetIdx = uiState.messages.indexOfFirst {
+                                        it.selectionKey == ref.replyToKey
+                                    }
+                                    if (targetIdx >= 0) {
+                                        val target = uiState.messages[targetIdx]
+                                        val targetKey = "${target.protocol.name}_${target.id}_${target.localTag.orEmpty()}"
+                                        scope.launch {
+                                            activeHighlightKey = targetKey
+                                            listState.animateScrollToItem(targetIdx)
+                                            kotlinx.coroutines.delay(2_500L)
+                                            if (activeHighlightKey == targetKey) {
+                                                activeHighlightKey = null
+                                            }
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Original message is no longer in this conversation")
+                                        }
+                                    }
+                                }
+                            },
                             onEnterSelection = { onEnterMessageSelection(message) },
                             onToggleSelect = { onToggleMessageSelection(message) },
                             onCopy = {
                                 ClipboardHelper.copyText(
                                     context = context,
                                     label = "SMS message",
-                                    text = message.body
+                                    text = QuotedReplyFormatter.displayBody(message, replyReference)
                                 )
                                 scope.launch {
                                     snackbarHostState.showSnackbar("Message copied")
@@ -892,6 +978,105 @@ fun ChatScreen(
                             },
                             onDelete = { onDeleteMessage(message) },
                             onRetry = { onRetryMessage(message) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReactionPickerBar(
+    activeReaction: MessageReactionType?,
+    onSelectReaction: (MessageReactionType) -> Unit,
+    onRemoveReaction: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 3.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .padding(bottom = 10.dp)
+            .testTag("reaction_picker_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MessageReactionType.entries.forEach { reaction ->
+                    val isActive = activeReaction == reaction
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .padding(horizontal = 2.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                }
+                            )
+                            .clickable { onSelectReaction(reaction) }
+                            .semantics {
+                                contentDescription = if (isActive) {
+                                    "Remove ${reaction.label} reaction"
+                                } else {
+                                    "React with ${reaction.label}"
+                                }
+                            }
+                            .testTag("reaction_emoji_${reaction.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = reaction.emoji,
+                            fontSize = 21.sp
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Device reaction · Standard SMS/MMS does not send reactions",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("reaction_local_notice")
+                )
+                if (activeReaction != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onRemoveReaction)
+                            .testTag("reaction_remove_button")
+                    ) {
+                        Text(
+                            text = "Remove",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -927,11 +1112,13 @@ private fun DaySeparatorPill(label: String) {
 private fun ChatComposerBar(
     inputText: String,
     pendingAttachments: List<MessageAttachment>,
+    replyPreview: ReplyReference?,
     isSending: Boolean,
     canSend: Boolean,
     availableSims: List<SimCardInfo>,
     selectedSimId: Int?,
     validationError: String?,
+    onCancelReply: () -> Unit,
     onAttachClick: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onShareExternal: (MessageAttachment) -> Unit,
@@ -965,6 +1152,13 @@ private fun ChatComposerBar(
                 .navigationBarsPadding()
         ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            if (replyPreview != null) {
+                QuotedReplyComposerBanner(
+                    replyPreview = replyPreview,
+                    onCancel = onCancelReply
+                )
+            }
 
             AttachmentPreviewStrip(
                 attachments = pendingAttachments,
@@ -1139,6 +1333,64 @@ private fun ChatComposerBar(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotedReplyComposerBanner(
+    replyPreview: ReplyReference,
+    onCancel: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("reply_preview_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Replying to ${replyPreview.quotedSender}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = replyPreview.displaySnippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_reply_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Cancel reply",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

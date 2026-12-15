@@ -478,6 +478,10 @@ fun SwiftSmsApp(
                                     onSelectAllMessages = chatViewModel::selectAllMessages,
                                     onClearMessageSelection = chatViewModel::clearMessageSelection,
                                     onDeleteSelectedMessages = chatViewModel::deleteSelectedMessages,
+                                    onToggleReaction = chatViewModel::toggleReaction,
+                                    onRemoveReaction = chatViewModel::removeReaction,
+                                    onStartReply = chatViewModel::startReplyToMessage,
+                                    onCancelReply = chatViewModel::cancelReply,
                                     highlightMessageKey = pane.highlightMessageKey
                                 )
                             }
@@ -768,6 +772,10 @@ fun SwiftSmsApp(
                             onSelectAllMessages = chatViewModel::selectAllMessages,
                             onClearMessageSelection = chatViewModel::clearMessageSelection,
                             onDeleteSelectedMessages = chatViewModel::deleteSelectedMessages,
+                            onToggleReaction = chatViewModel::toggleReaction,
+                            onRemoveReaction = chatViewModel::removeReaction,
+                            onStartReply = chatViewModel::startReplyToMessage,
+                            onCancelReply = chatViewModel::cancelReply,
                             highlightMessageKey = highlightKey
                         )
                     }
