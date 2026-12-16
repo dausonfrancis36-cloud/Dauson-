@@ -37,7 +37,6 @@ object SmartSearchEngine {
 
         val contactMap = HashMap<String, ContactInfo>(contacts.size * 3)
         for (contact in contacts) {
-            val contactHasName = contact.displayName != contact.phoneNumber
             val keys = buildList {
                 if (contact.normalizedNumber.isNotBlank()) add(contact.normalizedNumber)
                 val canonicalKey = ContactsDataSource.normalizePhoneKey(contact.phoneNumber)
@@ -47,7 +46,9 @@ object SmartSearchEngine {
             }.distinct()
             for (k in keys) {
                 val existing = contactMap[k]
-                val existingHasName = existing != null && existing.displayName != existing.phoneNumber
+                val contactHasName = ContactsDataSource.isActualContactName(contact.displayName, k)
+                val existingHasName = existing != null &&
+                    ContactsDataSource.isActualContactName(existing.displayName, k)
                 if (existing == null || (!existingHasName && contactHasName)) {
                     contactMap[k] = contact
                 }
@@ -364,7 +365,7 @@ object SmartSearchEngine {
         if (msg.address.contains(rawQuery, ignoreCase = true) ||
             formattedAddress.contains(rawQuery, ignoreCase = true) ||
             (queryDigits.length >= 2 && (addressDigits.contains(queryDigits) || normalizedAddr.contains(queryDigits))) ||
-            (queryDigits.startsWith("0") && queryDigits.length >= 4 && normalizedAddr.contains(queryDigits.substring(1))) ||
+            (queryDigits.startsWith("0") && queryDigits.length >= 3 && normalizedAddr.contains(queryDigits.substring(1))) ||
             (normalizedQueryKey.isNotBlank() && normalizedQueryKey == normalizedAddr)
         ) {
             return MatchEvaluation(

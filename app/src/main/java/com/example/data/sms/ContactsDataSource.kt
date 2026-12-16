@@ -75,11 +75,12 @@ class ContactsDataSource(private val context: Context) {
                         .ifBlank { normalizePhoneKey(e164Number) }
                     if (normalized.isBlank()) continue
 
-                    val explicitName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    val rawExplicitName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
                         cursor.getString(nameIdx)?.trim().orEmpty().takeIf { it.isNotBlank() }
                     } else {
                         null
                     }
+                    val explicitName = rawExplicitName?.takeIf { isActualContactName(it, normalized) }
                     if (explicitName != null) {
                         namedNormalizedKeys.add(normalized)
                     }
@@ -210,24 +211,24 @@ class ContactsDataSource(private val context: Context) {
                 } else {
                     ""
                 }
-                if (name.isBlank()) return null
-
                 val rawNum = if (numIdx >= 0 && !cursor.isNull(numIdx)) {
                     cursor.getString(numIdx)?.trim().orEmpty().ifBlank { candidate }
                 } else {
                     candidate
                 }
+                val effectiveNormalized = canonicalKey.ifBlank { normalizePhoneKey(rawNum) }
+                if (!isActualContactName(name, effectiveNormalized)) return null
+
                 val contactId = when {
                     contactIdIdx >= 0 && !cursor.isNull(contactIdIdx) -> cursor.getLong(contactIdIdx)
                     rowIdIdx >= 0 && !cursor.isNull(rowIdIdx) -> cursor.getLong(rowIdIdx)
-                    else -> canonicalKey.hashCode().toLong()
+                    else -> effectiveNormalized.hashCode().toLong()
                 }
                 val photoUri = if (photoIdx >= 0 && !cursor.isNull(photoIdx)) {
                     cursor.getString(photoIdx)?.takeIf { it.isNotBlank() }
                 } else {
                     null
                 }
-                val effectiveNormalized = canonicalKey.ifBlank { normalizePhoneKey(rawNum) }
                 ContactInfo(
                     id = contactId,
                     displayName = name,
@@ -265,11 +266,28 @@ class ContactsDataSource(private val context: Context) {
     }
 
     companion object {
+        private val FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
+        private val CARRIER_TYPE_SUFFIX_REGEX = Regex("/TYPE=[A-Z0-9_-]+$", RegexOption.IGNORE_CASE)
+
+        fun sanitizeRawPhone(raw: String): String =
+            raw.replace(FORMAT_CHARS_REGEX, "")
+                .trim()
+                .replace(CARRIER_TYPE_SUFFIX_REGEX, "")
+                .trim()
+
+        fun isActualContactName(candidateName: String?, canonicalKey: String): Boolean {
+            val trimmed = candidateName?.trim().orEmpty()
+            if (trimmed.isBlank()) return false
+            if (trimmed.any { it.isLetter() }) return true
+            val nameKey = normalizePhoneKey(trimmed)
+            return nameKey.isNotBlank() && nameKey != canonicalKey
+        }
+
         private fun isTanzanianSubscriberNumber(digits: String): Boolean =
             digits.length == 9 && (digits[0] == '7' || digits[0] == '6' || digits[0] == '2')
 
         fun normalizePhoneKey(raw: String): String {
-            val trimmed = raw.trim()
+            val trimmed = sanitizeRawPhone(raw)
             if (trimmed.isEmpty()) return ""
             // Alphanumeric sender IDs (e.g., M-PESA, TIGO4G) must never collapse into digits
             if (trimmed.any { it.isLetter() }) {
@@ -333,7 +351,7 @@ class ContactsDataSource(private val context: Context) {
 
         fun buildLookupCandidates(rawAddress: String, canonicalKey: String = normalizePhoneKey(rawAddress)): List<String> {
             return buildList {
-                val clean = rawAddress.trim()
+                val clean = sanitizeRawPhone(rawAddress)
                 if (clean.isNotBlank()) add(clean)
                 if (canonicalKey.startsWith("255") && canonicalKey.length == 12) {
                     val nsn = canonicalKey.substring(3)
@@ -348,7 +366,7 @@ class ContactsDataSource(private val context: Context) {
         }
 
         fun matchesContactQuery(contact: ContactInfo, rawQuery: String): Boolean {
-            val trimmed = rawQuery.trim()
+            val trimmed = sanitizeRawPhone(rawQuery)
             if (trimmed.isEmpty()) return true
             if (contact.displayName.contains(trimmed, ignoreCase = true) ||
                 contact.phoneNumber.contains(trimmed, ignoreCase = true)
@@ -362,7 +380,7 @@ class ContactsDataSource(private val context: Context) {
             if (contact.normalizedNumber.contains(queryDigits) || contactCanonical.contains(queryDigits)) {
                 return true
             }
-            if (queryDigits.startsWith("0") && queryDigits.length >= 4) {
+            if (queryDigits.startsWith("0") && queryDigits.length >= 3) {
                 val withoutZero = queryDigits.substring(1)
                 if (contactCanonical.contains(withoutZero) || contact.normalizedNumber.contains(withoutZero)) {
                     return true
@@ -378,13 +396,14 @@ class ContactsDataSource(private val context: Context) {
         }
 
         fun formatDisplayNumber(raw: String): String {
-            if (raw.isBlank()) return ""
-            if (raw.any { it.isLetter() } || raw.filter { it.isDigit() }.length <= 6) {
-                return raw.trim()
+            val clean = sanitizeRawPhone(raw)
+            if (clean.isBlank()) return ""
+            if (clean.any { it.isLetter() } || clean.filter { it.isDigit() }.length <= 6) {
+                return clean
             }
             return runCatching {
-                PhoneNumberUtils.formatNumber(raw, Locale.getDefault().country)
-            }.getOrNull() ?: raw.trim()
+                PhoneNumberUtils.formatNumber(clean, Locale.getDefault().country)
+            }.getOrNull() ?: clean
         }
     }
 }

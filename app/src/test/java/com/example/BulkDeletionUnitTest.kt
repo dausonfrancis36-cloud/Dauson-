@@ -38,6 +38,7 @@ import com.example.domain.model.ConversationKeyHelper
 import com.example.domain.model.DeliveryStatus
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageProtocol
+import com.example.domain.model.MessageReactionType
 import com.example.domain.model.MessageType
 import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.SmsMessage
@@ -90,11 +91,13 @@ class BulkDeletionUnitTest {
         Dispatchers.setMain(testDispatcher)
         app = ApplicationProvider.getApplicationContext()
         clearPendingTracker()
+        runBlocking { UserPreferencesRepository(app).clearAllForTest() }
     }
 
     @After
     fun tearDown() {
         clearPendingTracker()
+        runBlocking { UserPreferencesRepository(app).clearAllForTest() }
         Dispatchers.resetMain()
     }
 
@@ -130,7 +133,7 @@ class BulkDeletionUnitTest {
             smsRepository = fakeRepo,
             preferencesRepository = prefsRepo
         )
-        val collectorJob = launch { chatVm.uiState.collect {} }
+        val collectorJob = launch(testDispatcher) { chatVm.uiState.collect {} }
 
         val loaded = withTimeout(5_000L) {
             chatVm.uiState.first { it.messages.size == totalMessages }
@@ -257,6 +260,29 @@ class BulkDeletionUnitTest {
         }
         assertEquals(listOf(persistedMsg.selectionKey, keepPendingMsg.selectionKey), afterLocalDelete.messages.map { it.selectionKey })
 
+        // Mixed selection (persisted + local pending) while NOT default SMS app deletes only pending
+        // and MUST preserve annotations/reactions on the kept persisted message.
+        prefsRepo.toggleMessageReaction(persistedMsg.selectionKey, MessageReactionType.LOVE)
+        prefsRepo.toggleMessageReaction(keepPendingMsg.selectionKey, MessageReactionType.FIRE)
+        withTimeout(5_000L) {
+            chatVm.uiState.first {
+                it.reactionsByMessageKey[persistedMsg.selectionKey] == MessageReactionType.LOVE &&
+                    it.reactionsByMessageKey[keepPendingMsg.selectionKey] == MessageReactionType.FIRE
+            }
+        }
+        chatVm.clearMessageSelection()
+        chatVm.enterMessageSelection(persistedMsg)
+        chatVm.toggleMessageSelection(keepPendingMsg)
+        chatVm.deleteSelectedMessages()
+
+        val afterMixedDelete = withTimeout(5_000L) {
+            chatVm.uiState.first {
+                it.messages.size == 1 && !it.isSelectionMode
+            }
+        }
+        assertEquals(listOf(persistedMsg.selectionKey), afterMixedDelete.messages.map { it.selectionKey })
+        assertEquals(MessageReactionType.LOVE, afterMixedDelete.reactionsByMessageKey[persistedMsg.selectionKey])
+
         eventJob.cancel()
         collectorJob.cancel()
     }
@@ -283,7 +309,7 @@ class BulkDeletionUnitTest {
         prefsRepo.setPinned(listOf(keyToKeepPinned, keyToDeletePinned), pinned = true)
 
         val inboxVm = InboxViewModel(fakeRepo, prefsRepo)
-        val collectorJob = launch { inboxVm.uiState.collect {} }
+        val collectorJob = launch(testDispatcher) { inboxVm.uiState.collect {} }
 
         val initialState = withTimeout(5_000L) {
             inboxVm.uiState.first { it.conversations.size == 6 }

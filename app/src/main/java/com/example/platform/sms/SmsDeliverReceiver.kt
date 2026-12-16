@@ -123,7 +123,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     null
                 )?.use { cursor ->
                     if (cursor.moveToFirst()) {
-                        cursor.getString(0)?.trim()?.takeIf { it.isNotBlank() }
+                        val rawName = cursor.getString(0)?.trim().orEmpty()
+                        val key = ContactsDataSource.normalizePhoneKey(address)
+                        rawName.takeIf { ContactsDataSource.isActualContactName(it, key) }
                     } else {
                         null
                     }

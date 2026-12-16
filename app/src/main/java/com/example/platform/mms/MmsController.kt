@@ -769,7 +769,8 @@ object MmsController {
                 while (cursor.moveToNext()) {
                     val mid = cursor.safeLong(msgIdx, -1L)
                     val addrType = cursor.safeInt(typeIdx, 0)
-                    val addr = cursor.safeString(addrIdx)?.trim().orEmpty()
+                    val rawAddr = cursor.safeString(addrIdx).orEmpty()
+                    val addr = ContactsDataSource.sanitizeRawPhone(rawAddr)
                     if (mid > 0L && addr.isNotBlank() && addr != "insert-address-token") {
                         map.getOrPut(mid) { mutableListOf() }.add(addrType to addr)
                     }

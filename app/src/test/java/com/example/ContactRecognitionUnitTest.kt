@@ -69,10 +69,12 @@ class ContactRecognitionUnitTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         app = ApplicationProvider.getApplicationContext()
+        runBlocking { UserPreferencesRepository(app).clearAllForTest() }
     }
 
     @After
     fun tearDown() {
+        runBlocking { UserPreferencesRepository(app).clearAllForTest() }
         Dispatchers.resetMain()
     }
 
@@ -264,7 +266,7 @@ class ContactRecognitionUnitTest {
 
         // 1. InboxViewModel matches saved contact name & supports searching in any TZ format
         val inboxVm = InboxViewModel(fakeRepo, prefsRepo)
-        val collectorJob = launch { inboxVm.uiState.collect {} }
+        val collectorJob = launch(testDispatcher) { inboxVm.uiState.collect {} }
         val initialInbox = kotlinx.coroutines.withTimeout(5_000L) {
             inboxVm.uiState.first { it.conversations.isNotEmpty() }
         }
@@ -323,7 +325,7 @@ class ContactRecognitionUnitTest {
 
         // 4. NewMessageViewModel matches contacts in all TZ formats
         val newMsgVm = NewMessageViewModel(fakeRepo)
-        val nmCollector = launch { newMsgVm.uiState.collect {} }
+        val nmCollector = launch(testDispatcher) { newMsgVm.uiState.collect {} }
         listOf("+255712345678", "255712345678", "0712345678", "712345678", "Asha").forEach { q ->
             newMsgVm.onQueryChanged(q)
             val nmState = kotlinx.coroutines.withTimeout(5_000L) {
@@ -333,6 +335,71 @@ class ContactRecognitionUnitTest {
             assertEquals("Asha Said", nmState.contacts.first().displayName)
         }
         nmCollector.cancel()
+    }
+
+    @Test
+    fun `handles unicode directional marks, carrier PLMN suffix, phone-fallback names, and 3-digit TZ prefix queries`() = runBlocking {
+        // Unicode LTR/RTL directional marks and /TYPE=PLMN suffix must still normalize to canonical 255 key
+        assertEquals("255712345678", ContactsDataSource.normalizePhoneKey("\u200E+255 712 345 678\u202C"))
+        assertEquals("255712345678", ContactsDataSource.normalizePhoneKey("+255712345678/TYPE=PLMN"))
+
+        // Unnamed row whose DISPLAY_NAME_PRIMARY falls back to raw phone string must NOT override real name
+        val provider = FakeContactsProvider(
+            phoneRows = listOf(
+                FakePhoneRow(10L, "+255712345678", "+255 712 345 678", "+255712345678", ContactsContract.CommonDataKinds.Phone.TYPE_OTHER, null),
+                FakePhoneRow(11L, "Amina Juma", "0712345678", null, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, null)
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, provider)
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+
+        val contacts = ContactsDataSource(app).loadAllContacts()
+        assertEquals(1, contacts.size)
+        assertEquals("Amina Juma", contacts.first().displayName)
+
+        // 3-digit local TZ prefix query ("071") must match contact saved in canonical 255 format
+        assertTrue(ContactsDataSource.matchesContactQuery(contacts.first(), "071"))
+    }
+
+    @Test
+    fun `PhoneLookup fallback updates repository contacts flow for chat and smart search`() = runBlocking {
+        // Phone.CONTENT_URI is empty (simulating unindexed contact), but PhoneLookup finds the contact
+        val contactsProvider = FakeContactsProvider(
+            phoneRows = emptyList(),
+            phoneLookupMap = mapOf(
+                "+255712345678" to FakeLookupRow(77L, "Salma Bakari", "+255712345678", null)
+            )
+        )
+        val smsProvider = FakeSmsProvider(
+            smsRows = listOf(
+                FakeSmsRow(1L, 501L, "0712345678", "Habari za asubuhi", 5_000L)
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, contactsProvider)
+        ShadowContentResolver.registerProviderInternal(Telephony.Sms.CONTENT_URI.authority!!, smsProvider)
+        ShadowContentResolver.registerProviderInternal("mms", EmptyCursorProvider())
+
+        Shadows.shadowOf(app).grantPermissions(
+            Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.RECEIVE_SMS,
+            Manifest.permission.READ_CONTACTS
+        )
+
+        val repo = AndroidSmsRepository(app, ContactsDataSource(app))
+        repo.refreshAll()
+
+        // Both conversations AND repo.contacts StateFlow must now contain the PhoneLookup contact
+        assertEquals("Salma Bakari", repo.conversations.value.first().displayTitle)
+        assertTrue(repo.contacts.value.any { it.displayName == "Salma Bakari" && it.normalizedNumber == "255712345678" })
+
+        val searchOut = SmartSearchEngine.search(
+            messages = repo.allMessages.first(),
+            contacts = repo.contacts.value,
+            criteria = SearchCriteria(query = "Salma")
+        )
+        assertEquals(1, searchOut.results.size)
+        assertEquals("Salma Bakari", searchOut.results.first().contactName)
     }
 
     private class FakeContactTestRepository(

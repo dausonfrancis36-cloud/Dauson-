@@ -26,6 +26,7 @@ import com.example.domain.model.ReplyReference
 import com.example.domain.model.SmsMessage
 import com.example.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.swiftSmsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -53,6 +54,10 @@ class UserPreferencesRepository(private val context: Context) {
         val MESSAGE_REPLIES_JSON = stringPreferencesKey("message_replies_json")
         val PENDING_MESSAGE_REPLIES_JSON = stringPreferencesKey("pending_message_replies_json")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
+    }
+
+    internal suspend fun clearAllForTest() {
+        context.swiftSmsDataStore.edit { it.clear() }
     }
 
     val themeMode: Flow<ThemeMode> = context.swiftSmsDataStore.data.map { prefs ->
@@ -202,6 +207,10 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setManualUnread(keys: Collection<String>, unread: Boolean) {
         if (keys.isEmpty()) return
         val keySet = keys.toSet()
+        if (!unread) {
+            val current = conversationManagement.first()
+            if (current.manualUnreadKeys.none { it in keySet }) return
+        }
         editConversationManagement { current ->
             val updated = if (unread) {
                 current.manualUnreadKeys + keySet
@@ -437,6 +446,12 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun resolvePendingAnnotationsForMessages(messages: List<SmsMessage>) {
         if (messages.isEmpty()) return
+        val currentSnapshot = context.swiftSmsDataStore.data.first()
+        if (currentSnapshot[Keys.PENDING_MESSAGE_REACTIONS_JSON].isNullOrBlank() &&
+            currentSnapshot[Keys.PENDING_MESSAGE_REPLIES_JSON].isNullOrBlank()
+        ) {
+            return
+        }
         val persisted = messages.filter { it.id > 0L }
         val outgoingCandidates = messages.filter { it.type.isOutgoing }
         context.swiftSmsDataStore.edit { prefs ->

@@ -249,11 +249,14 @@ class ReplyToMessageUnitTest {
             smsRepository = repo,
             preferencesRepository = prefs1
         )
-        val job1 = launch { vm1.uiState.collect {} }
+        val job1 = launch(testDispatcher) { vm1.uiState.collect {} }
 
         withTimeout(5_000L) { vm1.uiState.first { it.messages.size == 1 } }
         vm1.startReplyToMessage(mmsPhoto)
-        assertEquals(mmsPhoto.selectionKey, vm1.uiState.value.replyTarget?.selectionKey)
+        val replyTargetState = withTimeout(5_000L) {
+            vm1.uiState.first { it.replyTarget?.selectionKey == mmsPhoto.selectionKey }
+        }
+        assertEquals(mmsPhoto.selectionKey, replyTargetState.replyTarget?.selectionKey)
 
         // Reply with an MMS attachment & text caption
         val replyImage = MessageAttachment(
@@ -300,7 +303,7 @@ class ReplyToMessageUnitTest {
             smsRepository = repo,
             preferencesRepository = prefs2
         )
-        val job2 = launch { vm2.uiState.collect {} }
+        val job2 = launch(testDispatcher) { vm2.uiState.collect {} }
 
         val reopened = withTimeout(5_000L) {
             vm2.uiState.first { it.replyReferencesByMessageKey.containsKey("MMS_80") }

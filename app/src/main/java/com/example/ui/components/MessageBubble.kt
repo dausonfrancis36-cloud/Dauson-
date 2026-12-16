@@ -290,6 +290,13 @@ fun MessageBubble(
                                     onQuotedReplyClick()
                                 }
                             },
+                            onLongClick = {
+                                if (selectionMode) {
+                                    onToggleSelect()
+                                } else {
+                                    onEnterSelection()
+                                }
+                            },
                             modifier = Modifier.testTag("quoted_reply_card_${message.selectionKey}")
                         )
                         if (message.attachments.isNotEmpty() || displayBody.isNotBlank()) {
@@ -311,6 +318,13 @@ fun MessageBubble(
                                             onToggleSelect()
                                         } else {
                                             openAttachmentExternally(context, attachment)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (selectionMode) {
+                                            onToggleSelect()
+                                        } else {
+                                            onEnterSelection()
                                         }
                                     }
                                 )
@@ -464,11 +478,13 @@ fun MessageBubble(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuotedReplyBubbleCard(
     replyReference: ReplyReference,
     textColor: Color,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -477,7 +493,10 @@ private fun QuotedReplyBubbleCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .semantics {
                 contentDescription = "Replying to ${replyReference.quotedSender}: ${replyReference.displaySnippet}. Tap to view original message."
             }
@@ -516,11 +535,13 @@ private fun QuotedReplyBubbleCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BubbleAttachmentView(
     attachment: MessageAttachment,
     textColor: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val context = LocalContext.current
     if (attachment.kind == AttachmentKind.IMAGE && !attachment.uriString.isNullOrBlank()) {
@@ -555,7 +576,10 @@ private fun BubbleAttachmentView(
                     .fillMaxWidth()
                     .heightIn(min = 120.dp, max = 240.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onClick)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
             )
             return
         }
@@ -575,7 +599,10 @@ private fun BubbleAttachmentView(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Row(
             modifier = Modifier

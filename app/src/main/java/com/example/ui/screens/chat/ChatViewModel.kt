@@ -502,9 +502,17 @@ class ChatViewModel(
             if (deletedCount <= 0) {
                 _events.tryEmit("Set Dauson SMS as default app to delete stored messages")
             } else {
-                val removedKeys = targets.map { it.selectionKey }
-                preferencesRepository.removeAnnotationsForKeys(removedKeys)
-                _selectedMessageKeys.value = emptySet()
+                val actuallyDeletedKeys = if (state.isDefaultSmsApp) {
+                    targets.map { it.selectionKey }
+                } else {
+                    targets.filter { it.id <= 0L && !it.localTag.isNullOrBlank() }
+                        .map { it.selectionKey }
+                }
+                _selectedMessageKeys.value =
+                    _selectedMessageKeys.value - targets.map { it.selectionKey }.toSet()
+                if (actuallyDeletedKeys.isNotEmpty()) {
+                    preferencesRepository.removeAnnotationsForKeys(actuallyDeletedKeys)
+                }
                 val message = when {
                     hasPersistedTargets && !state.isDefaultSmsApp && deletedCount < targets.size ->
                         "Removed local pending messages. Set Dauson SMS as default app to delete stored messages."

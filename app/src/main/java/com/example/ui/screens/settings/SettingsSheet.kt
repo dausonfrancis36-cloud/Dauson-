@@ -64,10 +64,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.sms.PermissionSnapshot
-import com.example.data.update.UpdateUiState
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ThemeMode
-import com.example.ui.components.SettingsUpdateRow
 import com.example.ui.theme.ThemeCatalog
 
 enum class SettingsTab {
@@ -89,10 +87,6 @@ fun SettingsSheet(
     onRequestNotificationPermission: () -> Unit = {},
     onRequestContactsPermission: () -> Unit,
     onRequestPhoneStatePermission: () -> Unit,
-    installedVersionName: String = "1.0",
-    updateState: UpdateUiState = UpdateUiState.Hidden,
-    onCheckForUpdates: () -> Unit = {},
-    onUpdateNow: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -433,20 +427,6 @@ fun SettingsSheet(
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    SettingsUpdateRow(
-                        installedVersionName = installedVersionName,
-                        updateState = updateState,
-                        onCheckForUpdates = onCheckForUpdates,
-                        onUpdateNow = {
-                            onDismiss()
-                            onUpdateNow()
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),

@@ -217,13 +217,17 @@ class AndroidSmsRepository(
         refreshMutex.withLock {
             _isLoading.value = true
             try {
-                loadContactsOnly()
+                val lockedSnapshot = _permissions.value
+                val baseContacts = loadContactsIntoLookupMap(publishToFlow = false)
                 val smsList = queryAllSmsMessages()
                 val mmsList = withContext(Dispatchers.IO) { MmsController.queryAllMmsMessages(context) }
                 val combined = (smsList + mmsList).sortedByDescending { it.timestamp }
-                if (snapshot.hasReadContacts) {
-                    resolveMissingContactsViaLookup(combined)
+                val mergedContacts = if (lockedSnapshot.hasReadContacts) {
+                    resolveMissingContactsViaLookup(combined, baseContacts)
+                } else {
+                    baseContacts
                 }
+                _contacts.value = mergedContacts
                 SmsDeliveryTracker.pruneMatchedMessages(combined)
                 _allMessages.value = combined
                 rebuildConversationsFromCache()
@@ -233,27 +237,45 @@ class AndroidSmsRepository(
         }
     }
 
-    private suspend fun resolveMissingContactsViaLookup(messages: List<SmsMessage>) = withContext(Dispatchers.IO) {
+    private suspend fun resolveMissingContactsViaLookup(
+        messages: List<SmsMessage>,
+        baseContacts: List<ContactInfo>
+    ): List<ContactInfo> = withContext(Dispatchers.IO) {
         val checkedKeys = HashSet<String>()
+        val newlyResolved = mutableListOf<ContactInfo>()
         for (msg in messages) {
             val rawAddress = msg.address.trim()
             if (rawAddress.isBlank()) continue
             val key = ContactsDataSource.normalizePhoneKey(rawAddress)
             if (key.isBlank() || !checkedKeys.add(key)) continue
-            val alreadyCached = synchronized(contactByNormalizedKey) {
-                contactByNormalizedKey.containsKey(key)
+            val existing = synchronized(contactByNormalizedKey) {
+                contactByNormalizedKey[key]
             }
-            if (alreadyCached) continue
+            val alreadyHasNamedContact = existing != null &&
+                ContactsDataSource.isActualContactName(existing.displayName, key)
+            if (alreadyHasNamedContact) continue
             val lookedUp = contactsDataSource.lookupContactByPhoneLookup(rawAddress) ?: continue
             synchronized(contactByNormalizedKey) {
                 contactByNormalizedKey[key] = lookedUp
             }
+            newlyResolved.add(lookedUp)
+        }
+        if (newlyResolved.isEmpty()) {
+            baseContacts
+        } else {
+            val replacedKeys = newlyResolved.map { it.normalizedNumber }.toSet()
+            (baseContacts.filterNot { it.normalizedNumber in replacedKeys } + newlyResolved)
+                .distinctBy { "${it.id}_${it.normalizedNumber}" }
+                .sortedBy { it.displayName.lowercase(java.util.Locale.ROOT) }
         }
     }
 
     private suspend fun loadContactsOnly() {
+        loadContactsIntoLookupMap(publishToFlow = true)
+    }
+
+    private suspend fun loadContactsIntoLookupMap(publishToFlow: Boolean): List<ContactInfo> {
         val loadedContacts = contactsDataSource.loadAllContacts()
-        _contacts.value = loadedContacts
         synchronized(contactByNormalizedKey) {
             contactByNormalizedKey.clear()
             for (contact in loadedContacts) {
@@ -264,8 +286,9 @@ class AndroidSmsRepository(
                 }.distinct()
                 for (key in keys) {
                     val existing = contactByNormalizedKey[key]
-                    val contactHasName = contact.displayName != contact.phoneNumber
-                    val existingHasName = existing != null && existing.displayName != existing.phoneNumber
+                    val contactHasName = ContactsDataSource.isActualContactName(contact.displayName, key)
+                    val existingHasName = existing != null &&
+                        ContactsDataSource.isActualContactName(existing.displayName, key)
                     val shouldReplace = when {
                         existing == null -> true
                         !existingHasName && contactHasName -> true
@@ -278,6 +301,10 @@ class AndroidSmsRepository(
                 }
             }
         }
+        if (publishToFlow) {
+            _contacts.value = loadedContacts
+        }
+        return loadedContacts
     }
 
     private suspend fun queryAllSmsMessages(): List<SmsMessage> = withContext(Dispatchers.IO) {
@@ -771,25 +798,29 @@ class AndroidSmsRepository(
 
         val deletedIds = mutableSetOf<Long>()
         for (threadId in distinctIds) {
-            val deleted = runCatching {
+            val convRows = runCatching {
                 val uri: Uri = ContentUris.withAppendedId(Telephony.Sms.Conversations.CONTENT_URI, threadId)
-                val rows = context.contentResolver.delete(uri, null, null)
-                val mmsRows = context.contentResolver.delete(
+                context.contentResolver.delete(uri, null, null)
+            }.getOrDefault(0)
+            val mmsRows = runCatching {
+                context.contentResolver.delete(
                     Telephony.Mms.CONTENT_URI,
                     "${Telephony.Mms.THREAD_ID} = ?",
                     arrayOf(threadId.toString())
                 )
-                if (rows == 0 && mmsRows == 0) {
+            }.getOrDefault(0)
+            val fallbackSmsRows = if (convRows == 0 && mmsRows == 0) {
+                runCatching {
                     context.contentResolver.delete(
                         Telephony.Sms.CONTENT_URI,
                         "${Telephony.Sms.THREAD_ID} = ?",
                         arrayOf(threadId.toString())
                     )
-                } else {
-                    rows + mmsRows
-                }
-            }.getOrDefault(0)
-            if (deleted > 0) {
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+            if (convRows + mmsRows + fallbackSmsRows > 0) {
                 deletedIds.add(threadId)
             }
         }
