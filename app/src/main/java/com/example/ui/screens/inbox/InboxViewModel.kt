@@ -1,5 +1,6 @@
 package com.example.ui.screens.inbox
 
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,10 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
+import com.example.data.update.GitHubReleaseInfo
+import com.example.data.update.UpdateCheckResult
+import com.example.data.update.UpdateClient
+import com.example.data.update.UpdateUiState
 import com.example.domain.conversation.ConversationStateManager
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.CellularStatus
@@ -16,6 +21,10 @@ import com.example.domain.model.Conversation
 import com.example.domain.model.ConversationManagementPrefs
 import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.ThemeMode
+import com.example.platform.update.ApkVerificationResult
+import com.example.platform.update.UpdateInstaller
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,10 +33,16 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class InboxFilter {
     ALL,
     UNREAD
+}
+
+sealed interface UpdateIntentEvent {
+    data class OpenUnknownSourcesSettings(val intent: Intent) : UpdateIntentEvent
+    data class OpenPackageInstaller(val intent: Intent) : UpdateIntentEvent
 }
 
 data class InboxUiState(
@@ -53,7 +68,9 @@ data class InboxUiState(
     val showDefaultSmsBanner: Boolean = false,
     val showNotificationBanner: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences()
+    val chatAppearance: ChatAppearancePreferences = ChatAppearancePreferences(),
+    val installedVersionName: String = "1.0",
+    val updateState: UpdateUiState = UpdateUiState.Hidden
 ) {
     val isSelectionMode: Boolean
         get() = selectedKeys.isNotEmpty()
@@ -61,14 +78,30 @@ data class InboxUiState(
 
 class InboxViewModel(
     private val smsRepository: SmsRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val updateClient: UpdateClient? = null,
+    private val updateInstaller: UpdateInstaller? = null,
+    autoCheckUpdatesOnInit: Boolean = true
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
     private val _filter = MutableStateFlow(InboxFilter.ALL)
     private val _selectedKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Hidden)
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+    private val _updateIntentEvents = MutableSharedFlow<UpdateIntentEvent>(extraBufferCapacity = 4)
+    val updateIntentEvents = _updateIntentEvents.asSharedFlow()
+
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var laterDismissedTag: String? = null
+
+    init {
+        if (autoCheckUpdatesOnInit && updateClient != null && updateInstaller != null) {
+            checkForUpdates(manual = false)
+        }
+    }
 
     val uiState: StateFlow<InboxUiState> = combine(
         smsRepository.conversations,
@@ -84,7 +117,8 @@ class InboxViewModel(
         preferencesRepository.isDefaultSmsBannerDismissed,
         preferencesRepository.isNotificationBannerDismissed,
         preferencesRepository.themeMode,
-        preferencesRepository.chatAppearance
+        preferencesRepository.chatAppearance,
+        _updateState
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val allConversations = values[0] as List<Conversation>
@@ -103,6 +137,7 @@ class InboxViewModel(
         val notificationBannerDismissed = values[11] as Boolean
         val themeMode = values[12] as ThemeMode
         val chatAppearance = values[13] as ChatAppearancePreferences
+        val updateState = values[14] as UpdateUiState
 
         val partitioned = ConversationStateManager.applyAndPartition(
             baseConversations = allConversations,
@@ -177,7 +212,9 @@ class InboxViewModel(
             showDefaultSmsBanner = perms.hasCoreSmsPermissions && !perms.isDefaultSmsApp && !defaultBannerDismissed,
             showNotificationBanner = perms.hasCoreSmsPermissions && !perms.hasPostNotifications && !notificationBannerDismissed,
             themeMode = themeMode,
-            chatAppearance = chatAppearance
+            chatAppearance = chatAppearance,
+            installedVersionName = updateInstaller?.getInstalledVersion()?.versionName ?: "1.0",
+            updateState = updateState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -185,7 +222,8 @@ class InboxViewModel(
         initialValue = InboxUiState(
             permissions = smsRepository.permissions.value,
             cellularStatus = smsRepository.cellularStatus.value,
-            isLoading = smsRepository.isLoading.value
+            isLoading = smsRepository.isLoading.value,
+            installedVersionName = updateInstaller?.getInstalledVersion()?.versionName ?: "1.0"
         )
     )
 
@@ -406,13 +444,209 @@ class InboxViewModel(
         return smsRepository.findThreadIdForAddress(address) ?: -1L
     }
 
+    fun checkForUpdates(manual: Boolean = true) {
+        val client = updateClient ?: return
+        val installer = updateInstaller ?: return
+        if (downloadJob?.isActive == true) return
+
+        checkJob?.cancel()
+        checkJob = viewModelScope.launch {
+            val installed = installer.getInstalledVersion()
+            if (manual) {
+                laterDismissedTag = null
+                _updateState.value = UpdateUiState.Checking
+            }
+            when (val result = client.fetchLatestRelease(installed.versionName)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val hiddenForSession = !manual && result.release.tagName == laterDismissedTag
+                    _updateState.value = if (hiddenForSession) {
+                        UpdateUiState.Hidden
+                    } else {
+                        UpdateUiState.Available(
+                            release = result.release,
+                            installedVersionName = installed.versionName
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.value = if (manual) {
+                        UpdateUiState.UpToDate(installed.versionName)
+                    } else {
+                        UpdateUiState.Hidden
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateState.value = if (manual) {
+                        UpdateUiState.Error(
+                            message = result.message,
+                            release = null,
+                            visibleInInbox = false
+                        )
+                    } else {
+                        UpdateUiState.Hidden
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val client = updateClient ?: return
+        val installer = updateInstaller ?: return
+        val release: GitHubReleaseInfo = when (val current = _updateState.value) {
+            is UpdateUiState.Available -> current.release
+            is UpdateUiState.Error -> current.release
+            else -> null
+        } ?: return
+
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _updateState.value = UpdateUiState.Downloading(
+                release = release,
+                progress = null,
+                bytesDownloaded = 0L,
+                totalBytes = release.apkSizeBytes
+            )
+
+            val destination = installer.updateDestinationFile()
+            val downloadResult = client.downloadApk(
+                url = release.apkDownloadUrl,
+                destinationFile = destination
+            ) { downloaded, total ->
+                val effectiveTotal = if (total > 0L) total else release.apkSizeBytes
+                val fraction = if (effectiveTotal > 0L) {
+                    (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+                _updateState.value = UpdateUiState.Downloading(
+                    release = release,
+                    progress = fraction,
+                    bytesDownloaded = downloaded,
+                    totalBytes = effectiveTotal
+                )
+            }
+
+            downloadResult.fold(
+                onSuccess = { downloadedFile ->
+                    when (val verification = installer.verifyDownloadedApk(downloadedFile)) {
+                        is ApkVerificationResult.Valid -> {
+                            launchOrPromptInstaller(release, verification.apkFile)
+                        }
+                        is ApkVerificationResult.Invalid -> {
+                            runCatching { downloadedFile.delete() }
+                            _updateState.value = UpdateUiState.Error(
+                                message = verification.reason,
+                                release = release,
+                                visibleInInbox = true
+                            )
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    _updateState.value = UpdateUiState.Error(
+                        message = error.message?.takeIf { it.isNotBlank() }
+                            ?: "Download failed. Please check your internet connection.",
+                        release = release,
+                        visibleInInbox = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun installDownloadedApk() {
+        val installer = updateInstaller ?: return
+        val ready = _updateState.value as? UpdateUiState.ReadyToInstall ?: return
+        val file = File(ready.apkFilePath)
+        if (!file.exists()) {
+            _updateState.value = UpdateUiState.Error(
+                message = "Update file is no longer available. Tap Retry to download again.",
+                release = ready.release,
+                visibleInInbox = true
+            )
+            return
+        }
+        launchOrPromptInstaller(ready.release, file)
+    }
+
+    fun onInstallPermissionReturned() {
+        val installer = updateInstaller ?: return
+        val ready = _updateState.value as? UpdateUiState.ReadyToInstall ?: return
+        if (installer.canRequestPackageInstalls()) {
+            launchOrPromptInstaller(ready.release, File(ready.apkFilePath))
+        }
+    }
+
+    fun dismissUpdateForNow() {
+        val currentTag = when (val state = _updateState.value) {
+            is UpdateUiState.Available -> state.release.tagName
+            is UpdateUiState.ReadyToInstall -> state.release.tagName
+            else -> null
+        }
+        if (currentTag != null) {
+            laterDismissedTag = currentTag
+        }
+        _updateState.value = UpdateUiState.Hidden
+    }
+
+    fun cancelUpdateDownload() {
+        val downloading = _updateState.value as? UpdateUiState.Downloading
+        downloadJob?.cancel()
+        downloadJob = null
+        val installer = updateInstaller
+        if (downloading != null && installer != null) {
+            _updateState.value = UpdateUiState.Available(
+                release = downloading.release,
+                installedVersionName = installer.getInstalledVersion().versionName
+            )
+        } else {
+            _updateState.value = UpdateUiState.Hidden
+        }
+    }
+
+    fun dismissUpdateError() {
+        _updateState.value = UpdateUiState.Hidden
+    }
+
+    private fun launchOrPromptInstaller(release: GitHubReleaseInfo, apkFile: File) {
+        val installer = updateInstaller ?: return
+        if (installer.canRequestPackageInstalls()) {
+            _updateState.value = UpdateUiState.ReadyToInstall(
+                release = release,
+                apkFilePath = apkFile.absolutePath,
+                needsPermissionGrant = false
+            )
+            _updateIntentEvents.tryEmit(
+                UpdateIntentEvent.OpenPackageInstaller(installer.createInstallIntent(apkFile))
+            )
+        } else {
+            _updateState.value = UpdateUiState.ReadyToInstall(
+                release = release,
+                apkFilePath = apkFile.absolutePath,
+                needsPermissionGrant = true
+            )
+            _updateIntentEvents.tryEmit(
+                UpdateIntentEvent.OpenUnknownSourcesSettings(installer.createUnknownSourcesIntent())
+            )
+        }
+    }
+
     class Factory(
         private val smsRepository: SmsRepository,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val updateClient: UpdateClient? = null,
+        private val updateInstaller: UpdateInstaller? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return InboxViewModel(smsRepository, preferencesRepository) as T
+            return InboxViewModel(
+                smsRepository = smsRepository,
+                preferencesRepository = preferencesRepository,
+                updateClient = updateClient,
+                updateInstaller = updateInstaller
+            ) as T
         }
     }
 }

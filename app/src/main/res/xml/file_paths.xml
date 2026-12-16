@@ -9,4 +9,7 @@
     <files-path
         name="mms_media"
         path="mms_media/" />
+    <files-path
+        name="app_updates"
+        path="updates/" />
 </paths>
