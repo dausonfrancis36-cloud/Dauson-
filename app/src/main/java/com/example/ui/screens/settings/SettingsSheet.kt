@@ -64,12 +64,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.sms.PermissionSnapshot
-import com.example.domain.model.AppUpdatePreferences
 import com.example.domain.model.ChatAppearancePreferences
-import com.example.domain.model.InstalledAppInfo
 import com.example.domain.model.ThemeMode
-import com.example.domain.model.UpdateUiStatus
-import com.example.ui.components.SettingsAppUpdateSection
 import com.example.ui.theme.ThemeCatalog
 
 enum class SettingsTab {
@@ -91,14 +87,6 @@ fun SettingsSheet(
     onRequestNotificationPermission: () -> Unit = {},
     onRequestContactsPermission: () -> Unit,
     onRequestPhoneStatePermission: () -> Unit,
-    installedAppInfo: InstalledAppInfo? = null,
-    updatePreferences: AppUpdatePreferences = AppUpdatePreferences(),
-    updateStatus: UpdateUiStatus = UpdateUiStatus.Idle,
-    onAutoUpdateCheckChanged: (Boolean) -> Unit = {},
-    onCheckForUpdates: () -> Unit = {},
-    onUpdateNow: () -> Unit = {},
-    onInstallPreparedUpdate: () -> Unit = {},
-    onCancelUpdateDownload: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -439,21 +427,6 @@ fun SettingsSheet(
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    SettingsAppUpdateSection(
-                        installedAppInfo = installedAppInfo,
-                        updatePreferences = updatePreferences,
-                        updateStatus = updateStatus,
-                        onAutoCheckChanged = onAutoUpdateCheckChanged,
-                        onCheckForUpdates = onCheckForUpdates,
-                        onUpdateNow = onUpdateNow,
-                        onInstallPrepared = onInstallPreparedUpdate,
-                        onCancelDownload = onCancelUpdateDownload
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),

@@ -6,12 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.conversation.ConversationStateManager
 import com.example.domain.model.AppThemePreset
-import com.example.domain.model.AppUpdatePreferences
 import com.example.domain.model.BubbleStyle
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ChatBackgroundStyle
@@ -54,12 +52,6 @@ class UserPreferencesRepository(private val context: Context) {
         val PENDING_MESSAGE_REACTIONS_JSON = stringPreferencesKey("pending_message_reactions_json")
         val MESSAGE_REPLIES_JSON = stringPreferencesKey("message_replies_json")
         val PENDING_MESSAGE_REPLIES_JSON = stringPreferencesKey("pending_message_replies_json")
-        val UPDATE_AUTO_CHECK_ENABLED = booleanPreferencesKey("update_auto_check_enabled")
-        val UPDATE_LAST_CHECKED_AT = longPreferencesKey("update_last_checked_at")
-        val UPDATE_REMIND_LATER_UNTIL = longPreferencesKey("update_remind_later_until")
-        val UPDATE_SNOOZED_VERSION_CODE = longPreferencesKey("update_snoozed_version_code")
-        val UPDATE_LATEST_KNOWN_VERSION_CODE = longPreferencesKey("update_latest_known_version_code")
-        val UPDATE_LATEST_KNOWN_VERSION_NAME = stringPreferencesKey("update_latest_known_version_name")
         fun draftKey(addressKey: String) = stringPreferencesKey("draft_$addressKey")
     }
 
@@ -110,70 +102,9 @@ class UserPreferencesRepository(private val context: Context) {
         decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON])
     }
 
-    val appUpdatePreferences: Flow<AppUpdatePreferences> = context.swiftSmsDataStore.data.map { prefs ->
-        AppUpdatePreferences(
-            autoCheckEnabled = prefs[Keys.UPDATE_AUTO_CHECK_ENABLED] ?: true,
-            lastCheckedAtMillis = prefs[Keys.UPDATE_LAST_CHECKED_AT] ?: 0L,
-            remindLaterUntilMillis = prefs[Keys.UPDATE_REMIND_LATER_UNTIL] ?: 0L,
-            snoozedVersionCode = prefs[Keys.UPDATE_SNOOZED_VERSION_CODE] ?: 0L,
-            latestKnownVersionCode = prefs[Keys.UPDATE_LATEST_KNOWN_VERSION_CODE] ?: 0L,
-            latestKnownVersionName = prefs[Keys.UPDATE_LATEST_KNOWN_VERSION_NAME]
-        )
-    }
-
     suspend fun setThemeMode(mode: ThemeMode) {
         context.swiftSmsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
-        }
-    }
-
-    suspend fun setAutoUpdateCheckEnabled(enabled: Boolean) {
-        context.swiftSmsDataStore.edit { prefs ->
-            prefs[Keys.UPDATE_AUTO_CHECK_ENABLED] = enabled
-        }
-    }
-
-    suspend fun recordUpdateCheck(
-        checkedAtMillis: Long,
-        latestKnownVersionCode: Long?,
-        latestKnownVersionName: String?
-    ) {
-        context.swiftSmsDataStore.edit { prefs ->
-            prefs[Keys.UPDATE_LAST_CHECKED_AT] = checkedAtMillis
-            if (latestKnownVersionCode != null && latestKnownVersionCode > 0L) {
-                prefs[Keys.UPDATE_LATEST_KNOWN_VERSION_CODE] = latestKnownVersionCode
-            }
-            if (!latestKnownVersionName.isNullOrBlank()) {
-                prefs[Keys.UPDATE_LATEST_KNOWN_VERSION_NAME] = latestKnownVersionName
-            }
-        }
-    }
-
-    suspend fun snoozeUpdateReminder(
-        versionCode: Long,
-        remindLaterUntilMillis: Long
-    ) {
-        context.swiftSmsDataStore.edit { prefs ->
-            prefs[Keys.UPDATE_SNOOZED_VERSION_CODE] = versionCode
-            prefs[Keys.UPDATE_REMIND_LATER_UNTIL] = remindLaterUntilMillis
-        }
-    }
-
-    suspend fun clearUpdateSnooze() {
-        context.swiftSmsDataStore.edit { prefs ->
-            prefs.remove(Keys.UPDATE_SNOOZED_VERSION_CODE)
-            prefs.remove(Keys.UPDATE_REMIND_LATER_UNTIL)
-        }
-    }
-
-    suspend fun resetAppUpdatePreferences() {
-        context.swiftSmsDataStore.edit { prefs ->
-            prefs.remove(Keys.UPDATE_AUTO_CHECK_ENABLED)
-            prefs.remove(Keys.UPDATE_LAST_CHECKED_AT)
-            prefs.remove(Keys.UPDATE_REMIND_LATER_UNTIL)
-            prefs.remove(Keys.UPDATE_SNOOZED_VERSION_CODE)
-            prefs.remove(Keys.UPDATE_LATEST_KNOWN_VERSION_CODE)
-            prefs.remove(Keys.UPDATE_LATEST_KNOWN_VERSION_NAME)
         }
     }
 
