@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.MarkChatUnread
@@ -171,7 +172,7 @@ fun ArchivedConversationsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear selection"
+                                    contentDescription = "Cancel selection"
                                 )
                             }
                             Text(
@@ -263,6 +264,25 @@ fun ArchivedConversationsScreen(
                                             onMarkConversationsUnread(selectedArchived.map { it.conversationKey }.toSet())
                                         }
                                     )
+                                    if (selectedArchived.size == 1) {
+                                        val single = selectedArchived.first()
+                                        DropdownMenuItem(
+                                            text = { Text("Copy number") },
+                                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                            onClick = {
+                                                showBulkMenu = false
+                                                ClipboardHelper.copyText(
+                                                    context = context,
+                                                    label = "Phone number",
+                                                    text = single.formattedAddress
+                                                )
+                                                onClearSelection()
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Copied ${single.formattedAddress}")
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

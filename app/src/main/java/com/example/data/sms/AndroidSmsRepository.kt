@@ -257,6 +257,9 @@ class AndroidSmsRepository(
             val lookedUp = contactsDataSource.lookupContactByPhoneLookup(rawAddress) ?: continue
             synchronized(contactByNormalizedKey) {
                 contactByNormalizedKey[key] = lookedUp
+                if (lookedUp.normalizedNumber.isNotBlank()) {
+                    contactByNormalizedKey[lookedUp.normalizedNumber] = lookedUp
+                }
             }
             newlyResolved.add(lookedUp)
         }
@@ -434,6 +437,10 @@ class AndroidSmsRepository(
 
         val result = grouped.values.map { acc ->
             val contact = resolveContactForAddress(acc.address)
+            val canonicalAddrKey = ContactsDataSource.normalizePhoneKey(acc.address)
+            val resolvedContactName = contact?.displayName?.takeIf {
+                ContactsDataSource.isActualContactName(it, canonicalAddrKey)
+            }
             val preview = acc.latest.body.ifBlank {
                 if (acc.latest.attachments.isNotEmpty()) {
                     MmsController.summarizeAttachmentTypes(acc.latest.attachments.map { it.kind })
@@ -445,8 +452,8 @@ class AndroidSmsRepository(
                 threadId = acc.threadId,
                 address = acc.address,
                 formattedAddress = ContactsDataSource.formatDisplayNumber(acc.address),
-                contactName = contact?.displayName,
-                contactPhotoUri = contact?.photoUri,
+                contactName = resolvedContactName,
+                contactPhotoUri = if (resolvedContactName != null) contact.photoUri else null,
                 latestMessage = preview,
                 latestTimestamp = acc.latest.timestamp,
                 isLastOutgoing = acc.latest.type.isOutgoing,

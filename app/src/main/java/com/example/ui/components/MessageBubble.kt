@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -162,15 +163,10 @@ fun MessageBubble(
                     Color.Transparent
                 }
             )
-            .then(
-                if (selectionMode) {
-                    Modifier.combinedClickable(
-                        onClick = onToggleSelect,
-                        onLongClick = onToggleSelect
-                    )
-                } else {
-                    Modifier
-                }
+            .combinedClickable(
+                enabled = selectionMode,
+                onClick = onToggleSelect,
+                onLongClick = onToggleSelect
             )
             .padding(
                 top = topPadding,
@@ -183,38 +179,45 @@ fun MessageBubble(
         if (selectionMode) {
             Box(
                 modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(24.dp)
+                    .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .background(
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        }
-                    )
-                    .border(
-                        width = 1.8.dp,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        },
-                        shape = CircleShape
-                    )
                     .clickable { onToggleSelect() }
                     .testTag("message_select_circle_${message.selectionKey}"),
                 contentAlignment = Alignment.Center
             ) {
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Selected message",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                        )
+                        .border(
+                            width = 1.8.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected message",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
+            Spacer(modifier = Modifier.width(2.dp))
         }
 
         Column(

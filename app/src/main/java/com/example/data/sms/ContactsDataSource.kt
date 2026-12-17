@@ -71,8 +71,8 @@ class ContactsDataSource(private val context: Context) {
                     val bestRaw = rawNumber.ifBlank { e164Number }
                     if (bestRaw.isBlank()) continue
 
-                    val normalized = normalizePhoneKey(bestRaw)
-                        .ifBlank { normalizePhoneKey(e164Number) }
+                    val normalized = normalizePhoneKey(e164Number)
+                        .ifBlank { normalizePhoneKey(bestRaw) }
                     if (normalized.isBlank()) continue
 
                     val rawExplicitName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
@@ -267,11 +267,13 @@ class ContactsDataSource(private val context: Context) {
 
     companion object {
         private val FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
+        private val SCHEME_PREFIX_REGEX = Regex("^(?:tel|sms|smsto):", RegexOption.IGNORE_CASE)
         private val CARRIER_TYPE_SUFFIX_REGEX = Regex("/TYPE=[A-Z0-9_-]+$", RegexOption.IGNORE_CASE)
 
         fun sanitizeRawPhone(raw: String): String =
             raw.replace(FORMAT_CHARS_REGEX, "")
                 .trim()
+                .replace(SCHEME_PREFIX_REGEX, "")
                 .replace(CARRIER_TYPE_SUFFIX_REGEX, "")
                 .trim()
 
@@ -294,8 +296,8 @@ class ContactsDataSource(private val context: Context) {
                 return trimmed.lowercase(Locale.ROOT)
             }
 
-            val hadPlus = trimmed.startsWith("+")
             val normalized = runCatching { PhoneNumberUtils.normalizeNumber(trimmed) }.getOrNull() ?: trimmed
+            val hadPlus = trimmed.startsWith("+") || normalized.startsWith("+")
             val digitsOnly = normalized.filter { it.isDigit() }
             if (digitsOnly.isEmpty()) {
                 return trimmed.lowercase(Locale.ROOT)

@@ -35,4 +35,5 @@
     <string name="notification_banner_title">Turn on message notifications</string>
     <string name="notification_banner_body">Allow notifications so incoming SMS and MMS alerts appear right away.</string>
     <string name="allow_notifications">Allow</string>
+    <string name="unknown_number">Unknown Number</string>
 </resources>

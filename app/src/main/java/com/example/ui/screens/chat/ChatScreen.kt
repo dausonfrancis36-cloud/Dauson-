@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.sms.AttachmentResolver
+import com.example.data.sms.ContactsDataSource
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.MessageAttachment
@@ -594,10 +595,23 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                         }
 
+                        val headerContactName = uiState.contactName
+                        val hasSavedContact = !headerContactName.isNullOrBlank() &&
+                            ContactsDataSource.isActualContactName(
+                                headerContactName,
+                                ContactsDataSource.normalizePhoneKey(uiState.address)
+                            )
+                        val headerTitle = if (hasSavedContact) {
+                            headerContactName
+                        } else {
+                            stringResource(R.string.unknown_number)
+                        }
+                        val numberSubtitle = uiState.formattedAddress.ifBlank { uiState.address }
+
                         AvatarBadge(
-                            displayName = uiState.displayTitle,
-                            phoneNumber = uiState.formattedAddress,
-                            photoUri = uiState.contactPhotoUri,
+                            displayName = if (hasSavedContact) headerContactName else "",
+                            phoneNumber = numberSubtitle,
+                            photoUri = if (hasSavedContact) uiState.contactPhotoUri else null,
                             size = 42.dp
                         )
 
@@ -606,12 +620,14 @@ fun ChatScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = uiState.displayTitle,
+                                    text = headerTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("chat_header_title")
                                 )
                                 if (uiState.isMuted) {
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -623,14 +639,12 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            if (!uiState.contactName.isNullOrBlank() &&
-                                uiState.contactName != uiState.formattedAddress
-                            ) {
+                            if (numberSubtitle.isNotBlank() && numberSubtitle != headerTitle) {
                                 Text(
                                     text = if (uiState.isMuted) {
-                                        "${uiState.formattedAddress} · Muted"
+                                        "$numberSubtitle · Muted"
                                     } else {
-                                        uiState.formattedAddress
+                                        numberSubtitle
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -858,6 +872,18 @@ fun ChatScreen(
                 )
         ) {
             if (uiState.messages.isEmpty()) {
+                val emptyContactName = uiState.contactName
+                val hasSavedContact = !emptyContactName.isNullOrBlank() &&
+                    ContactsDataSource.isActualContactName(
+                        emptyContactName,
+                        ContactsDataSource.normalizePhoneKey(uiState.address)
+                    )
+                val emptyTitle = if (hasSavedContact) {
+                    emptyContactName
+                } else {
+                    stringResource(R.string.unknown_number)
+                }
+                val numberSubtitle = uiState.formattedAddress.ifBlank { uiState.address }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -866,17 +892,25 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     AvatarBadge(
-                        displayName = uiState.displayTitle,
-                        phoneNumber = uiState.formattedAddress,
-                        photoUri = uiState.contactPhotoUri,
+                        displayName = if (hasSavedContact) emptyContactName else "",
+                        phoneNumber = numberSubtitle,
+                        photoUri = if (hasSavedContact) uiState.contactPhotoUri else null,
                         size = 72.dp
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = uiState.displayTitle,
+                        text = emptyTitle,
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
+                    if (numberSubtitle.isNotBlank() && numberSubtitle != emptyTitle) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = numberSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Send an SMS message to start the conversation",
@@ -899,7 +933,13 @@ fun ChatScreen(
                 ) {
                     itemsIndexed(
                         items = uiState.messages,
-                        key = { index, msg -> "${msg.protocol.name}_${msg.id}_${msg.localTag ?: index}" }
+                        key = { index, msg ->
+                            if (msg.id > 0L || !msg.localTag.isNullOrBlank()) {
+                                "${msg.protocol.name}_${msg.id}_${msg.localTag.orEmpty()}"
+                            } else {
+                                "idx_${index}_${msg.timestamp}"
+                            }
+                        }
                     ) { index, message ->
                         val prev = uiState.messages.getOrNull(index - 1)
                         val next = uiState.messages.getOrNull(index + 1)

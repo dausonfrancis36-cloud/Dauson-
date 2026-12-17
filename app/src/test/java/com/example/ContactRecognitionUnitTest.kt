@@ -27,10 +27,28 @@ import com.example.domain.model.MessageType
 import com.example.domain.model.SearchCriteria
 import com.example.domain.model.SearchMatchField
 import com.example.domain.model.SmsMessage
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
+import com.example.domain.model.SmartSearchResult
 import com.example.domain.search.SmartSearchEngine
+import com.example.ui.screens.chat.ChatScreen
+import com.example.ui.screens.chat.ChatUiState
 import com.example.ui.screens.chat.ChatViewModel
+import com.example.ui.screens.inbox.InboxScreen
 import com.example.ui.screens.inbox.InboxViewModel
 import com.example.ui.screens.newmessage.NewMessageViewModel
+import com.example.ui.screens.search.SmartSearchScreen
+import com.example.ui.screens.search.SmartSearchUiState
+import com.example.ui.theme.SwiftSmsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -61,6 +79,9 @@ import org.robolectric.shadows.ShadowContentResolver
 @Config(sdk = [36])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactRecognitionUnitTest {
+
+    @get:org.junit.Rule
+    val composeTestRule = createComposeRule()
 
     private lateinit var app: Application
     private val testDispatcher = UnconfinedTestDispatcher()
@@ -400,6 +421,197 @@ class ContactRecognitionUnitTest {
         )
         assertEquals(1, searchOut.results.size)
         assertEquals("Salma Bakari", searchOut.results.first().contactName)
+    }
+
+    @Test
+    fun `inbox, chat, and smart search UI display saved contact names and Unknown Number for unsaved numbers`() {
+        val savedContact = ContactInfo(
+            id = 55L,
+            displayName = "Asha Said",
+            phoneNumber = "+255 712 345 678",
+            normalizedNumber = "255712345678",
+            phoneTypeLabel = "Mobile",
+            photoUri = null
+        )
+        val messages = listOf(
+            SmsMessage(
+                id = 1L,
+                threadId = 10L,
+                address = "0712345678",
+                body = "Saved contact message",
+                timestamp = 1_765_600_010_000L,
+                type = MessageType.INBOX,
+                protocol = MessageProtocol.SMS
+            ),
+            SmsMessage(
+                id = 2L,
+                threadId = 20L,
+                address = "+255755111222",
+                body = "Unsaved number message",
+                timestamp = 1_765_600_020_000L,
+                type = MessageType.INBOX,
+                protocol = MessageProtocol.SMS
+            )
+        )
+        val fakeRepo = FakeContactTestRepository(
+            initialContacts = listOf(savedContact),
+            initialMessages = messages
+        )
+        val prefsRepo = UserPreferencesRepository(app)
+        val inboxVm = InboxViewModel(fakeRepo, prefsRepo)
+
+        composeTestRule.setContent {
+            val inboxState by inboxVm.uiState.collectAsState()
+            SwiftSmsTheme {
+                InboxScreen(
+                    uiState = inboxState,
+                    selectedThreadId = null,
+                    onSearchQueryChanged = {},
+                    onFilterSelected = {},
+                    onConversationClick = {},
+                    onContactClick = {},
+                    onNewMessageClick = {},
+                    onToggleSelect = {},
+                    onSelectAllVisible = {},
+                    onClearSelection = {},
+                    onTogglePin = {},
+                    onBulkPin = { _, _ -> },
+                    onArchiveConversations = {},
+                    onMarkConversationsRead = {},
+                    onMarkConversationsUnread = {},
+                    onMuteConversations = { _, _ -> },
+                    onUnmuteConversations = {},
+                    onDeleteConversations = {},
+                    onOpenArchived = {},
+                    onDismissSyncError = {},
+                    onRequestPermissions = {},
+                    onOpenAppSettings = {},
+                    onRequestDefaultSms = {},
+                    onDismissDefaultSmsBanner = {},
+                    onOpenSettingsSheet = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000L) {
+            composeTestRule.onAllNodesWithTag("conversation_item_20").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("conversation_title_20", useUnmergedTree = true)
+            .assertTextEquals("Unknown Number")
+        composeTestRule.onNodeWithText("+255 755 111 222", useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("conversations_list")
+            .performScrollToNode(hasTestTag("conversation_item_10"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("conversation_title_10", useUnmergedTree = true)
+            .assertTextEquals("Asha Said")
+    }
+
+    @Test
+    fun `chat screen UI displays saved contact name or Unknown Number`() {
+        composeTestRule.setContent {
+            SwiftSmsTheme {
+                ChatScreen(
+                    uiState = ChatUiState(
+                        threadId = 20L,
+                        address = "+255755111222",
+                        formattedAddress = "+255 755 111 222",
+                        contactName = null,
+                        isDefaultSmsApp = true
+                    ),
+                    events = kotlinx.coroutines.flow.emptyFlow(),
+                    showBackButton = true,
+                    onBackClick = {},
+                    onInputChanged = {},
+                    onSimSelected = {},
+                    onSendClick = {},
+                    onRetryMessage = {},
+                    onDeleteMessage = {},
+                    onDeleteConversation = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_header_title").assertTextEquals("Unknown Number")
+        composeTestRule.onAllNodesWithText("+255 755 111 222")[0].assertIsDisplayed()
+    }
+
+    @Test
+    fun `smart search UI displays saved contact name or Unknown Number`() {
+        val searchResults = listOf(
+            SmartSearchResult(
+                uniqueKey = "SMS_1",
+                messageId = 1L,
+                localTag = null,
+                threadId = 10L,
+                address = "0712345678",
+                formattedAddress = "+255 712 345 678",
+                contactName = "Asha Said",
+                contactPhotoUri = null,
+                body = "Saved body",
+                previewText = "Saved body",
+                timestamp = 1_765_600_010_000L,
+                protocol = MessageProtocol.SMS,
+                isOutgoing = false,
+                attachments = emptyList(),
+                matchField = SearchMatchField.MESSAGE_TEXT,
+                matchedAttachmentLabel = null,
+                isUnread = false
+            ),
+            SmartSearchResult(
+                uniqueKey = "SMS_2",
+                messageId = 2L,
+                localTag = null,
+                threadId = 20L,
+                address = "+255755111222",
+                formattedAddress = "+255 755 111 222",
+                contactName = null,
+                contactPhotoUri = null,
+                body = "Unsaved body",
+                previewText = "Unsaved body",
+                timestamp = 1_765_600_020_000L,
+                protocol = MessageProtocol.SMS,
+                isOutgoing = false,
+                attachments = emptyList(),
+                matchField = SearchMatchField.MESSAGE_TEXT,
+                matchedAttachmentLabel = null,
+                isUnread = false
+            )
+        )
+
+        composeTestRule.setContent {
+            SwiftSmsTheme {
+                SmartSearchScreen(
+                    uiState = SmartSearchUiState(
+                        criteria = SearchCriteria(query = "body"),
+                        results = searchResults
+                    ),
+                    onBackClick = {},
+                    onQueryChanged = {},
+                    onProtocolFilterSelected = {},
+                    onAttachmentFilterSelected = {},
+                    onDateFilterSelected = {},
+                    onCustomDateRangeSelected = { _, _ -> },
+                    onResetFilters = {},
+                    onClearAll = {},
+                    onCommitHistory = {},
+                    onApplyRecentSearch = {},
+                    onRemoveRecentSearch = {},
+                    onClearSearchHistory = {},
+                    onResultClick = {},
+                    onContactClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Asha Said").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("search_result_SMS_2").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unknown Number").assertIsDisplayed()
     }
 
     private class FakeContactTestRepository(

@@ -635,11 +635,35 @@ class BulkDeletionUnitTest {
         }
         composeTestRule.waitForIdle()
 
-        // Enter multi-selection on 2 threads (100 and 300)
-        val key100 = inboxVm.uiState.value.conversations.first { it.threadId == 100L }.conversationKey
-        val key300 = inboxVm.uiState.value.conversations.first { it.threadId == 300L }.conversationKey
-        inboxVm.enterSelection(key100)
-        inboxVm.toggleSelection(key300)
+        // Selection circles are hidden before long-press
+        composeTestRule.onAllNodesWithTag("conversation_select_circle_100").assertCountEquals(0)
+
+        // Sustained 4-second long-press on conversation_item_100 enters selection mode cleanly with 1 selected
+        composeTestRule.onNodeWithTag("conversations_list")
+            .performScrollToNode(hasTestTag("conversation_item_100"))
+        composeTestRule.onNodeWithTag("conversation_item_100").performTouchInput {
+            down(center)
+            advanceEventTime(4_000L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("inbox_selected_count").assertTextEquals("1 selected")
+        composeTestRule.onNodeWithTag("conversation_select_circle_100").assertIsDisplayed()
+
+        // Cancel button exits selection mode cleanly without deleting anything
+        composeTestRule.onNodeWithTag("inbox_selection_close").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("inbox_selected_count").assertCountEquals(0)
+        assertEquals(4, inboxVm.uiState.value.conversations.size)
+
+        // Re-enter selection via standard UI long-press on thread 100 and tap thread 300 to select both
+        composeTestRule.onNodeWithTag("conversations_list")
+            .performScrollToNode(hasTestTag("conversation_item_100"))
+        composeTestRule.onNodeWithTag("conversation_item_100").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("conversations_list")
+            .performScrollToNode(hasTestTag("conversation_item_300"))
+        composeTestRule.onNodeWithTag("conversation_item_300").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("inbox_selected_count").assertTextEquals("2 selected")
@@ -663,6 +687,70 @@ class BulkDeletionUnitTest {
         composeTestRule.onNodeWithTag("conversation_item_400").assertIsDisplayed()
         composeTestRule.onAllNodesWithTag("conversation_item_100").assertCountEquals(0)
         composeTestRule.onAllNodesWithTag("conversation_item_300").assertCountEquals(0)
+    }
+
+    @Test
+    fun `chat screen UI sustained 4-second long press enters selection mode cleanly without freeze or double-toggle`() {
+        val messages = (1..3).map { i ->
+            SmsMessage(
+                id = i.toLong(),
+                threadId = 95L,
+                address = "+255712345678",
+                body = "Hold test message $i",
+                timestamp = 1_765_600_000_000L + i * 1_000L,
+                type = if (i % 2 == 0) MessageType.SENT else MessageType.INBOX,
+                protocol = MessageProtocol.SMS
+            )
+        }
+        val fakeRepo = FakeBulkRepository(initialMessages = messages, isDefaultSms = true)
+        val prefsRepo = UserPreferencesRepository(app)
+        val chatVm = ChatViewModel(
+            initialThreadId = 95L,
+            address = "+255712345678",
+            initialDraft = null,
+            smsRepository = fakeRepo,
+            preferencesRepository = prefsRepo
+        )
+
+        composeTestRule.setContent {
+            val state by chatVm.uiState.collectAsState()
+            SwiftSmsTheme {
+                ChatScreen(
+                    uiState = state,
+                    events = chatVm.events,
+                    showBackButton = true,
+                    onBackClick = {},
+                    onInputChanged = {},
+                    onSimSelected = {},
+                    onSendClick = {},
+                    onRetryMessage = {},
+                    onDeleteMessage = chatVm::deleteMessage,
+                    onDeleteConversation = {},
+                    onEnterMessageSelection = chatVm::enterMessageSelection,
+                    onToggleMessageSelection = chatVm::toggleMessageSelection,
+                    onSelectAllMessages = chatVm::selectAllMessages,
+                    onClearMessageSelection = chatVm::clearMessageSelection,
+                    onDeleteSelectedMessages = chatVm::deleteSelectedMessages
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000L) {
+            composeTestRule.onAllNodesWithTag("message_bubble_SMS_3").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Hold for 4 full seconds (within requested 3-5 second hold window)
+        composeTestRule.onNodeWithTag("message_bubble_SMS_3").performTouchInput {
+            down(center)
+            advanceEventTime(4_000L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_selected_count").assertTextEquals("1 selected")
+        composeTestRule.onNodeWithTag("message_select_circle_SMS_3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("message_select_circle_SMS_1").assertIsDisplayed()
     }
 
     private class FakeBulkRepository(

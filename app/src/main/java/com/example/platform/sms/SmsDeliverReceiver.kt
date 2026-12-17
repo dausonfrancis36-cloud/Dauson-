@@ -79,8 +79,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         }.getOrDefault(false)
 
                         if (!isMuted) {
-                            val title = resolveSenderName(appContext, address)
-                                ?: ContactsDataSource.formatDisplayNumber(address)
+                            val formattedAddr = ContactsDataSource.formatDisplayNumber(address)
+                            val title = resolveSenderName(appContext, address) ?: if (formattedAddr.isNotBlank()) {
+                                "${appContext.getString(com.example.R.string.unknown_number)} · $formattedAddr"
+                            } else {
+                                appContext.getString(com.example.R.string.unknown_number)
+                            }
                             SmsNotificationHelper.showIncomingSmsNotification(
                                 context = appContext,
                                 senderTitle = title,

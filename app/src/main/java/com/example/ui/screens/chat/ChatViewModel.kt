@@ -182,6 +182,10 @@ class ChatViewModel(
         }
 
         val contact = smsRepository.resolveContactForAddress(address)
+        val canonicalAddrKey = ContactsDataSource.normalizePhoneKey(address)
+        val resolvedContactName = contact?.displayName?.takeIf {
+            ContactsDataSource.isActualContactName(it, canonicalAddrKey)
+        }
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
         val resolvedKey = ConversationKeyHelper.keyFor(address, resolvedThreadId)
         val activeSims = cellular.activeSims
@@ -198,8 +202,8 @@ class ChatViewModel(
             threadId = resolvedThreadId,
             address = address,
             formattedAddress = ContactsDataSource.formatDisplayNumber(address),
-            contactName = contact?.displayName,
-            contactPhotoUri = contact?.photoUri,
+            contactName = resolvedContactName,
+            contactPhotoUri = if (resolvedContactName != null) contact.photoUri else null,
             messages = messages,
             inputText = text,
             pendingAttachments = attachments,

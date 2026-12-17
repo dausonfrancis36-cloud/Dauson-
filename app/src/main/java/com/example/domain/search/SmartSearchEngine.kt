@@ -92,12 +92,15 @@ object SmartSearchEngine {
             val convKey = ConversationKeyHelper.keyFor(msg.address, msg.threadId)
             val isLatestInConversation = latestSeenConversationKeys.add(convKey)
 
+            val resolvedContactName = contact?.displayName?.takeIf {
+                ContactsDataSource.isActualContactName(it, normalizedAddr)
+            }
             val matchOutcome = if (rawQuery.isEmpty()) {
                 MatchEvaluation(SearchMatchField.FILTER_ONLY, score = 10, matchedAttachmentLabel = firstAttachmentLabel(msg))
             } else {
                 evaluateQueryMatch(
                     msg = msg,
-                    contactName = contact?.displayName,
+                    contactName = resolvedContactName,
                     formattedAddress = formattedAddr,
                     rawQuery = rawQuery,
                     queryTokens = queryTokens,
@@ -136,8 +139,8 @@ object SmartSearchEngine {
                     threadId = msg.threadId,
                     address = msg.address,
                     formattedAddress = formattedAddr,
-                    contactName = contact?.displayName,
-                    contactPhotoUri = contact?.photoUri,
+                    contactName = resolvedContactName,
+                    contactPhotoUri = if (resolvedContactName != null) contact.photoUri else null,
                     body = msg.body,
                     previewText = preview,
                     timestamp = msg.timestamp,

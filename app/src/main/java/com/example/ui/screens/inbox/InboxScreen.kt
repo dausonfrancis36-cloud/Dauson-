@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.MarkChatUnread
@@ -239,7 +240,7 @@ fun InboxScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear selection"
+                                contentDescription = "Cancel selection"
                             )
                         }
                         Text(
@@ -338,6 +339,25 @@ fun InboxScreen(
                                         onMarkConversationsUnread(keys)
                                     }
                                 )
+                                if (selectedInboxConversations.size == 1) {
+                                    val single = selectedInboxConversations.first()
+                                    DropdownMenuItem(
+                                        text = { Text("Copy number") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                        onClick = {
+                                            showBulkMenu = false
+                                            ClipboardHelper.copyText(
+                                                context = context,
+                                                label = "Phone number",
+                                                text = single.formattedAddress
+                                            )
+                                            onClearSelection()
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Copied ${single.formattedAddress}")
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

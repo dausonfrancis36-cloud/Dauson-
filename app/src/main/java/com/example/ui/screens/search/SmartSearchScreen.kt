@@ -71,6 +71,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -78,6 +79,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.sms.ContactsDataSource
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.MessageProtocol
@@ -663,6 +666,18 @@ private fun SmartSearchResultCard(
 ) {
     val highlightBg = MaterialTheme.colorScheme.primaryContainer
     val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+    val contactName = result.contactName
+    val hasSavedContact = !contactName.isNullOrBlank() &&
+        ContactsDataSource.isActualContactName(
+            contactName,
+            ContactsDataSource.normalizePhoneKey(result.address)
+        )
+    val titleText = if (hasSavedContact) {
+        contactName
+    } else {
+        stringResource(R.string.unknown_number)
+    }
+    val numberSubtitle = result.formattedAddress.ifBlank { result.address }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -681,9 +696,9 @@ private fun SmartSearchResultCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AvatarBadge(
-                displayName = result.displayTitle,
-                phoneNumber = result.formattedAddress,
-                photoUri = result.contactPhotoUri,
+                displayName = if (hasSavedContact) contactName else "",
+                phoneNumber = numberSubtitle,
+                photoUri = if (hasSavedContact) result.contactPhotoUri else null,
                 size = 46.dp
             )
 
@@ -697,7 +712,7 @@ private fun SmartSearchResultCard(
                 ) {
                     Text(
                         text = buildHighlightedAnnotatedString(
-                            text = result.displayTitle,
+                            text = titleText,
                             query = query,
                             highlightBg = highlightBg,
                             highlightFg = highlightFg
@@ -741,12 +756,10 @@ private fun SmartSearchResultCard(
                     }
                 }
 
-                if (!result.contactName.isNullOrBlank() &&
-                    result.contactName != result.formattedAddress
-                ) {
+                if (numberSubtitle.isNotBlank() && numberSubtitle != titleText) {
                     Text(
                         text = buildHighlightedAnnotatedString(
-                            text = result.formattedAddress,
+                            text = numberSubtitle,
                             query = query,
                             highlightBg = highlightBg,
                             highlightFg = highlightFg
