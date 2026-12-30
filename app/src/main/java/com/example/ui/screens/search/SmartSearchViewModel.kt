@@ -10,9 +10,11 @@ import com.example.domain.model.SearchAttachmentFilter
 import com.example.domain.model.SearchCriteria
 import com.example.domain.model.SearchDateFilter
 import com.example.domain.model.SearchProtocolFilter
+import com.example.domain.model.SearchSortOrder
 import com.example.domain.model.SmartSearchOutput
 import com.example.domain.model.SmartSearchResult
 import com.example.domain.search.SmartSearchEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -33,13 +35,20 @@ data class SmartSearchUiState(
     val matchingContacts: List<ContactInfo> = emptyList(),
     val recentSearches: List<String> = emptyList(),
     val isSearching: Boolean = false,
-    val isRepositoryLoading: Boolean = false
+    val isRepositoryLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val hasReadSmsPermission: Boolean = true
 ) {
     val showHistoryEmptyState: Boolean
         get() = !criteria.isActive
 
+    val showErrorState: Boolean
+        get() = criteria.isActive && !isSearching && !isRepositoryLoading &&
+            errorMessage != null && results.isEmpty() && matchingContacts.isEmpty()
+
     val showNoResults: Boolean
         get() = criteria.isActive && !isSearching && !isRepositoryLoading &&
+            errorMessage == null && hasReadSmsPermission &&
             results.isEmpty() && matchingContacts.isEmpty()
 }
 
@@ -52,12 +61,22 @@ class SmartSearchViewModel(
 
     private val _criteria = MutableStateFlow(SearchCriteria(query = initialQuery))
     private val _isComputing = MutableStateFlow(false)
+    private val _searchError = MutableStateFlow<String?>(null)
+    private val _retryNonce = MutableStateFlow(0)
 
     private data class SearchInputs(
         val messages: List<com.example.domain.model.SmsMessage>,
         val contacts: List<ContactInfo>,
         val criteria: SearchCriteria,
-        val conversationManagement: com.example.domain.model.ConversationManagementPrefs
+        val conversationManagement: com.example.domain.model.ConversationManagementPrefs,
+        val retryNonce: Int
+    )
+
+    private data class SearchStatus(
+        val isComputing: Boolean,
+        val isRepositoryLoading: Boolean,
+        val errorMessage: String?,
+        val hasReadSmsPermission: Boolean
     )
 
     private val searchResultsFlow = combine(
@@ -66,15 +85,18 @@ class SmartSearchViewModel(
         _criteria
             .debounce(90L)
             .distinctUntilChanged(),
-        preferencesRepository.conversationManagement
-    ) { messages, contacts, criteria, mgmtPrefs ->
-        SearchInputs(messages, contacts, criteria, mgmtPrefs)
+        preferencesRepository.conversationManagement,
+        _retryNonce
+    ) { messages, contacts, criteria, mgmtPrefs, retryNonce ->
+        SearchInputs(messages, contacts, criteria, mgmtPrefs, retryNonce)
     }.mapLatest { inputs ->
         if (!inputs.criteria.isActive) {
+            _searchError.value = null
             _isComputing.value = false
             SmartSearchOutput()
         } else {
             _isComputing.value = true
+            _searchError.value = null
             try {
                 withContext(Dispatchers.Default) {
                     SmartSearchEngine.search(
@@ -84,31 +106,56 @@ class SmartSearchViewModel(
                         conversationManagement = inputs.conversationManagement
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _searchError.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Something went wrong while searching your messages."
+                SmartSearchOutput()
             } finally {
                 _isComputing.value = false
             }
         }
     }
 
+    private val statusFlow = combine(
+        _isComputing,
+        smsRepository.isLoading,
+        _searchError,
+        smsRepository.lastSyncError,
+        smsRepository.permissions
+    ) { computing, repoLoading, searchErr, syncErr, perms ->
+        SearchStatus(
+            isComputing = computing,
+            isRepositoryLoading = repoLoading,
+            errorMessage = searchErr ?: syncErr,
+            hasReadSmsPermission = perms.hasReadSms
+        )
+    }
+
     val uiState: StateFlow<SmartSearchUiState> = combine(
         _criteria,
         searchResultsFlow,
         preferencesRepository.recentSearches,
-        _isComputing,
-        smsRepository.isLoading
-    ) { criteria, output, history, computing, repoLoading ->
+        statusFlow
+    ) { criteria, output, history, status ->
         SmartSearchUiState(
             criteria = criteria,
             results = output.results,
             matchingContacts = output.matchingContacts,
             recentSearches = history,
-            isSearching = computing,
-            isRepositoryLoading = repoLoading
+            isSearching = status.isComputing,
+            isRepositoryLoading = status.isRepositoryLoading,
+            errorMessage = status.errorMessage,
+            hasReadSmsPermission = status.hasReadSmsPermission
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = SmartSearchUiState(criteria = SearchCriteria(query = initialQuery))
+        initialValue = SmartSearchUiState(
+            criteria = SearchCriteria(query = initialQuery),
+            hasReadSmsPermission = smsRepository.permissions.value.hasReadSms
+        )
     )
 
     fun onQueryChanged(query: String) {
@@ -143,11 +190,25 @@ class SmartSearchViewModel(
         )
     }
 
+    fun onSortOrderSelected(sortOrder: SearchSortOrder) {
+        _criteria.value = _criteria.value.copy(sortOrder = sortOrder)
+    }
+
+    fun retrySearch() {
+        _searchError.value = null
+        smsRepository.clearSyncError()
+        _retryNonce.value += 1
+        viewModelScope.launch {
+            smsRepository.refreshAll()
+        }
+    }
+
     fun resetFilters() {
         _criteria.value = SearchCriteria(query = _criteria.value.query)
     }
 
     fun clearAll() {
+        _searchError.value = null
         _criteria.value = SearchCriteria()
     }
 

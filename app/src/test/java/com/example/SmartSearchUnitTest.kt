@@ -11,9 +11,12 @@ import com.example.domain.model.SearchCriteria
 import com.example.domain.model.SearchDateFilter
 import com.example.domain.model.SearchMatchField
 import com.example.domain.model.SearchProtocolFilter
+import com.example.domain.model.SearchSortOrder
 import com.example.domain.model.SmsMessage
 import com.example.domain.search.SmartSearchEngine
+import com.example.ui.screens.search.SmartSearchUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -361,5 +364,170 @@ class SmartSearchUnitTest {
         val first = output.results.first()
         assertTrue(first.threadId > 0L)
         assertEquals("${first.protocol.name}_${first.messageId}_", first.highlightKey)
+    }
+
+    @Test
+    fun `sort by date supports newest first and oldest first even beyond result cap`() {
+        val newest = SmartSearchEngine.search(
+            messages = sampleMessages,
+            contacts = contacts,
+            criteria = SearchCriteria(
+                protocolFilter = SearchProtocolFilter.MMS_ONLY,
+                sortOrder = SearchSortOrder.NEWEST_FIRST
+            ),
+            nowMillis = now
+        )
+        assertEquals(listOf(11L, 12L, 13L), newest.results.map { it.messageId })
+
+        val oldest = SmartSearchEngine.search(
+            messages = sampleMessages,
+            contacts = contacts,
+            criteria = SearchCriteria(
+                protocolFilter = SearchProtocolFilter.MMS_ONLY,
+                sortOrder = SearchSortOrder.OLDEST_FIRST
+            ),
+            nowMillis = now
+        )
+        assertEquals(listOf(13L, 12L, 11L), oldest.results.map { it.messageId })
+
+        // Verify OLDEST_FIRST does not drop older messages when >250 match
+        val manyMessages = (1..320).map { idx ->
+            SmsMessage(
+                id = idx.toLong(),
+                threadId = 1L,
+                address = "+15552345678",
+                body = "Archive item #$idx",
+                timestamp = now - (idx * 60_000L),
+                type = MessageType.INBOX,
+                protocol = MessageProtocol.SMS
+            )
+        }
+        val cappedOldest = SmartSearchEngine.search(
+            messages = manyMessages,
+            contacts = contacts,
+            criteria = SearchCriteria(
+                query = "Archive item",
+                sortOrder = SearchSortOrder.OLDEST_FIRST
+            ),
+            nowMillis = now
+        )
+        assertEquals(250, cappedOldest.results.size)
+        assertEquals(320L, cappedOldest.results.first().messageId)
+        assertTrue(cappedOldest.results.first().timestamp < cappedOldest.results.last().timestamp)
+    }
+
+    @Test
+    fun `location filter matches attachment-less SMS containing maps link`() {
+        val smsWithLocationLink = SmsMessage(
+            id = 99L,
+            threadId = 9L,
+            address = "+255712345678",
+            body = "Meet me here https://maps.google.com/?q=-6.7924,39.2083",
+            timestamp = now - 5_000L,
+            type = MessageType.INBOX,
+            protocol = MessageProtocol.SMS
+        )
+        val output = SmartSearchEngine.search(
+            messages = sampleMessages + smsWithLocationLink,
+            contacts = contacts,
+            criteria = SearchCriteria(attachmentFilter = SearchAttachmentFilter.LOCATION),
+            nowMillis = now
+        )
+        assertEquals(1, output.results.size)
+        assertEquals(99L, output.results.first().messageId)
+        assertEquals(MessageProtocol.SMS, output.results.first().protocol)
+    }
+
+    @Test
+    fun `reversed custom date range still includes full end day`() {
+        val target = SmsMessage(
+            id = 55L,
+            threadId = 5L,
+            address = "+15552345678",
+            body = "Evening confirmation",
+            timestamp = now - 10L * oneDayMs + (18L * 60L * 60L * 1000L),
+            type = MessageType.INBOX,
+            protocol = MessageProtocol.SMS
+        )
+        val output = SmartSearchEngine.search(
+            messages = listOf(target),
+            contacts = contacts,
+            criteria = SearchCriteria(
+                dateFilter = SearchDateFilter.CUSTOM_RANGE,
+                // Deliberately reversed start/end bounds
+                customStartMillis = now - 10L * oneDayMs,
+                customEndMillis = now - 12L * oneDayMs
+            ),
+            nowMillis = now
+        )
+        assertEquals(1, output.results.size)
+        assertEquals(55L, output.results.first().messageId)
+    }
+
+    @Test
+    fun `complete sentence matching handles line breaks and centers snippet on token hits`() {
+        val multilineBody =
+            "Hello there, just wanted to share a quick update about our schedule this week before we forget. " +
+                "Please confirm that we are\nmeeting   for dinner tonight at the waterfront restaurant."
+        val msg = SmsMessage(
+            id = 77L,
+            threadId = 7L,
+            address = "+15552345678",
+            body = multilineBody,
+            timestamp = now - 10_000L,
+            type = MessageType.INBOX,
+            protocol = MessageProtocol.SMS
+        )
+        val sentenceOut = SmartSearchEngine.search(
+            messages = listOf(msg),
+            contacts = contacts,
+            criteria = SearchCriteria(query = "meeting for dinner tonight"),
+            nowMillis = now
+        )
+        assertEquals(1, sentenceOut.results.size)
+        assertEquals(SearchMatchField.MESSAGE_TEXT, sentenceOut.results.first().matchField)
+        assertTrue(sentenceOut.results.first().previewText.contains("meeting for dinner tonight", ignoreCase = true))
+
+        val tokenOut = SmartSearchEngine.search(
+            messages = listOf(msg),
+            contacts = contacts,
+            criteria = SearchCriteria(query = "schedule waterfront"),
+            nowMillis = now
+        )
+        assertEquals(1, tokenOut.results.size)
+        assertTrue(tokenOut.results.first().previewText.contains("schedule", ignoreCase = true))
+    }
+
+    @Test
+    fun `ui state distinguishes empty results from error and missing SMS permission`() {
+        val normalEmpty = SmartSearchUiState(
+            criteria = SearchCriteria(query = "zebra"),
+            results = emptyList(),
+            matchingContacts = emptyList(),
+            errorMessage = null,
+            hasReadSmsPermission = true
+        )
+        assertTrue(normalEmpty.showNoResults)
+        assertFalse(normalEmpty.showErrorState)
+
+        val errorState = SmartSearchUiState(
+            criteria = SearchCriteria(query = "zebra"),
+            results = emptyList(),
+            matchingContacts = emptyList(),
+            errorMessage = "Unable to read SMS database",
+            hasReadSmsPermission = true
+        )
+        assertTrue(errorState.showErrorState)
+        assertFalse(errorState.showNoResults)
+
+        val missingPermission = SmartSearchUiState(
+            criteria = SearchCriteria(query = "zebra"),
+            results = emptyList(),
+            matchingContacts = emptyList(),
+            errorMessage = null,
+            hasReadSmsPermission = false
+        )
+        assertFalse(missingPermission.showNoResults)
+        assertFalse(missingPermission.showErrorState)
     }
 }

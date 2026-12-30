@@ -13,6 +13,7 @@ import com.example.domain.model.SearchCriteria
 import com.example.domain.model.SearchDateFilter
 import com.example.domain.model.SearchMatchField
 import com.example.domain.model.SearchProtocolFilter
+import com.example.domain.model.SearchSortOrder
 import com.example.domain.model.SmartSearchOutput
 import com.example.domain.model.SmartSearchResult
 import com.example.domain.model.SmsMessage
@@ -23,6 +24,16 @@ object SmartSearchEngine {
 
     private const val DAY_MILLIS = 24L * 60L * 60L * 1000L
     private const val MAX_RESULTS = 250
+
+    private data class CandidateMatch(
+        val msg: SmsMessage,
+        val contact: ContactInfo?,
+        val resolvedContactName: String?,
+        val formattedAddr: String,
+        val threadKey: String,
+        val matchOutcome: MatchEvaluation,
+        val isUnread: Boolean
+    )
 
     fun search(
         messages: List<SmsMessage>,
@@ -59,10 +70,11 @@ object SmartSearchEngine {
         val queryTokens = rawQuery
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
+        val normalizedQueryPhrase = queryTokens.joinToString(" ")
         val queryDigits = rawQuery.filter { it.isDigit() }
         val dateBounds = resolveDateBounds(criteria, nowMillis)
 
-        // Deduplicate persisted vs pending local messages before scoring
+        // Deduplicate persisted vs pending local messages newest-first so latest-message unread & person-only dedup stay accurate
         val seenMessageIds = HashSet<String>(messages.size)
         val orderedMessages = messages
             .asSequence()
@@ -75,7 +87,7 @@ object SmartSearchEngine {
             }
             .toList()
 
-        val directMatches = mutableListOf<SmartSearchResult>()
+        val candidates = mutableListOf<CandidateMatch>()
         val contactOnlyThreadsSeen = HashSet<String>()
         val threadsWithDirectMatch = HashSet<String>()
         val latestSeenConversationKeys = HashSet<String>()
@@ -103,6 +115,7 @@ object SmartSearchEngine {
                     contactName = resolvedContactName,
                     formattedAddress = formattedAddr,
                     rawQuery = rawQuery,
+                    normalizedQueryPhrase = normalizedQueryPhrase,
                     queryTokens = queryTokens,
                     queryDigits = queryDigits
                 )
@@ -119,57 +132,73 @@ object SmartSearchEngine {
                 threadsWithDirectMatch.add(threadKey)
             }
 
-            val preview = buildSnippet(
-                body = msg.body,
-                attachments = msg.attachments,
-                query = rawQuery
-            )
-
             val readUntil = conversationManagement.localReadUntilByKey[convKey] ?: 0L
             val isCarrierUnread = !msg.isRead && !msg.type.isOutgoing && msg.timestamp > readUntil
             val isManualUnread = isLatestInConversation && convKey in conversationManagement.manualUnreadKeys
             val isUnread = isCarrierUnread || isManualUnread
 
-            val uniqueKey = "${msg.protocol.name}_${msg.id}_${msg.localTag.orEmpty()}"
-            directMatches.add(
-                SmartSearchResult(
-                    uniqueKey = uniqueKey,
-                    messageId = msg.id,
-                    localTag = msg.localTag,
-                    threadId = msg.threadId,
-                    address = msg.address,
-                    formattedAddress = formattedAddr,
-                    contactName = resolvedContactName,
-                    contactPhotoUri = if (resolvedContactName != null) contact.photoUri else null,
-                    body = msg.body,
-                    previewText = preview,
-                    timestamp = msg.timestamp,
-                    protocol = msg.protocol,
-                    isOutgoing = msg.type.isOutgoing,
-                    attachments = msg.attachments,
-                    matchField = matchOutcome.field,
-                    matchedAttachmentLabel = matchOutcome.matchedAttachmentLabel,
+            candidates.add(
+                CandidateMatch(
+                    msg = msg,
+                    contact = contact,
+                    resolvedContactName = resolvedContactName,
+                    formattedAddr = formattedAddr,
+                    threadKey = threadKey,
+                    matchOutcome = matchOutcome,
                     isUnread = isUnread
                 )
             )
-            if (directMatches.size >= MAX_RESULTS) break
         }
 
         // Remove redundant contact-only row if that same thread already has a message/attachment hit for the query
-        val deduplicatedResults = if (rawQuery.isNotEmpty() && threadsWithDirectMatch.isNotEmpty()) {
-            directMatches.filterNot { item ->
-                val isPersonOnly = item.matchField == SearchMatchField.CONTACT_NAME ||
-                    item.matchField == SearchMatchField.PHONE_NUMBER
-                val key = if (item.threadId > 0L) "t_${item.threadId}" else "a_${ContactsDataSource.normalizePhoneKey(item.address)}"
-                isPersonOnly && key in threadsWithDirectMatch
+        val deduplicatedCandidates = if (rawQuery.isNotEmpty() && threadsWithDirectMatch.isNotEmpty()) {
+            candidates.filterNot { item ->
+                val isPersonOnly = item.matchOutcome.field == SearchMatchField.CONTACT_NAME ||
+                    item.matchOutcome.field == SearchMatchField.PHONE_NUMBER
+                isPersonOnly && item.threadKey in threadsWithDirectMatch
             }
         } else {
-            directMatches
+            candidates
+        }
+
+        val sortedCandidates = when (criteria.sortOrder) {
+            SearchSortOrder.NEWEST_FIRST -> deduplicatedCandidates.sortedByDescending { it.msg.timestamp }
+            SearchSortOrder.OLDEST_FIRST -> deduplicatedCandidates.sortedBy { it.msg.timestamp }
+        }
+
+        val finalResults = sortedCandidates.take(MAX_RESULTS).map { candidate ->
+            val msg = candidate.msg
+            val preview = buildSnippet(
+                body = msg.body,
+                attachments = msg.attachments,
+                query = rawQuery,
+                queryTokens = queryTokens
+            )
+            val uniqueKey = "${msg.protocol.name}_${msg.id}_${msg.localTag.orEmpty()}"
+            SmartSearchResult(
+                uniqueKey = uniqueKey,
+                messageId = msg.id,
+                localTag = msg.localTag,
+                threadId = msg.threadId,
+                address = msg.address,
+                formattedAddress = candidate.formattedAddr,
+                contactName = candidate.resolvedContactName,
+                contactPhotoUri = if (candidate.resolvedContactName != null) candidate.contact?.photoUri else null,
+                body = msg.body,
+                previewText = preview,
+                timestamp = msg.timestamp,
+                protocol = msg.protocol,
+                isOutgoing = msg.type.isOutgoing,
+                attachments = msg.attachments,
+                matchField = candidate.matchOutcome.field,
+                matchedAttachmentLabel = candidate.matchOutcome.matchedAttachmentLabel,
+                isUnread = candidate.isUnread
+            )
         }
 
         val matchingContacts = if (rawQuery.isNotEmpty() && !criteria.hasActiveFilters) {
-            val representedKeys = deduplicatedResults.map {
-                ContactsDataSource.normalizePhoneKey(it.address)
+            val representedKeys = deduplicatedCandidates.map {
+                ContactsDataSource.normalizePhoneKey(it.msg.address)
             }.toSet()
             contacts.filter { c ->
                 val cKey = ContactsDataSource.normalizePhoneKey(c.phoneNumber)
@@ -184,7 +213,7 @@ object SmartSearchEngine {
         }
 
         return SmartSearchOutput(
-            results = deduplicatedResults,
+            results = finalResults,
             matchingContacts = matchingContacts
         )
     }
@@ -263,14 +292,16 @@ object SmartSearchEngine {
             SearchDateFilter.LAST_7_DAYS -> (nowMillis - 7L * DAY_MILLIS)..Long.MAX_VALUE
             SearchDateFilter.LAST_30_DAYS -> (nowMillis - 30L * DAY_MILLIS)..Long.MAX_VALUE
             SearchDateFilter.CUSTOM_RANGE -> {
-                val start = criteria.customStartMillis ?: return null
-                val end = criteria.customEndMillis?.let { endRaw ->
-                    // Include full end calendar day if caller passed midnight UTC/local
-                    endRaw + DAY_MILLIS - 1L
-                } ?: Long.MAX_VALUE
-                val low = minOf(start, end)
-                val high = maxOf(start, end)
-                low..high
+                val rawStart = criteria.customStartMillis ?: return null
+                val rawEnd = criteria.customEndMillis
+                if (rawEnd == null) {
+                    rawStart..Long.MAX_VALUE
+                } else {
+                    // Normalize ordering before expanding the end calendar day to end-of-day
+                    val low = minOf(rawStart, rawEnd)
+                    val high = maxOf(rawStart, rawEnd) + DAY_MILLIS - 1L
+                    low..high
+                }
             }
         }
     }
@@ -299,10 +330,8 @@ object SmartSearchEngine {
                     it.displayName.endsWith(".txt", ignoreCase = true)
             }
             SearchAttachmentFilter.VCARD -> atts.any { it.kind == AttachmentKind.VCARD }
-            SearchAttachmentFilter.LOCATION -> atts.any {
-                it.kind == AttachmentKind.LOCATION ||
-                    msg.body.contains("maps.google.com/?q=", ignoreCase = true)
-            }
+            SearchAttachmentFilter.LOCATION -> atts.any { it.kind == AttachmentKind.LOCATION } ||
+                msg.body.contains("maps.google.com/?q=", ignoreCase = true)
         }
     }
 
@@ -317,10 +346,13 @@ object SmartSearchEngine {
         contactName: String?,
         formattedAddress: String,
         rawQuery: String,
+        normalizedQueryPhrase: String,
         queryTokens: List<String>,
         queryDigits: String
     ): MatchEvaluation? {
-        val bodyMatchesPhrase = msg.body.contains(rawQuery, ignoreCase = true)
+        val normalizedBody = msg.body.replace(Regex("\\s+"), " ").trim()
+        val bodyMatchesPhrase = msg.body.contains(rawQuery, ignoreCase = true) ||
+            (normalizedQueryPhrase.isNotEmpty() && normalizedBody.contains(normalizedQueryPhrase, ignoreCase = true))
         val bodyMatchesAllTokens = !bodyMatchesPhrase &&
             queryTokens.size > 1 &&
             queryTokens.all { tok -> msg.body.contains(tok, ignoreCase = true) }
@@ -393,7 +425,8 @@ object SmartSearchEngine {
     private fun buildSnippet(
         body: String,
         attachments: List<MessageAttachment>,
-        query: String
+        query: String,
+        queryTokens: List<String> = emptyList()
     ): String {
         val trimmed = body.trim().replace(Regex("\\s+"), " ")
         if (trimmed.isBlank()) {
@@ -407,7 +440,14 @@ object SmartSearchEngine {
         if (trimmed.length <= 120 || query.isBlank()) {
             return trimmed
         }
-        val idx = trimmed.indexOf(query, ignoreCase = true)
+        val phrase = if (queryTokens.isNotEmpty()) queryTokens.joinToString(" ") else query
+        var idx = trimmed.indexOf(phrase, ignoreCase = true)
+        if (idx < 0 && queryTokens.isNotEmpty()) {
+            idx = queryTokens
+                .filter { it.length >= 2 }
+                .mapNotNull { tok -> trimmed.indexOf(tok, ignoreCase = true).takeIf { it >= 0 } }
+                .minOrNull() ?: -1
+        }
         if (idx <= 30) {
             return trimmed.take(120) + "…"
         }

@@ -41,9 +41,13 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -87,6 +91,7 @@ import com.example.domain.model.MessageProtocol
 import com.example.domain.model.SearchAttachmentFilter
 import com.example.domain.model.SearchDateFilter
 import com.example.domain.model.SearchProtocolFilter
+import com.example.domain.model.SearchSortOrder
 import com.example.domain.model.SmartSearchResult
 import com.example.domain.search.SmartSearchEngine
 import com.example.ui.components.AvatarBadge
@@ -106,6 +111,8 @@ fun SmartSearchScreen(
     onAttachmentFilterSelected: (SearchAttachmentFilter) -> Unit,
     onDateFilterSelected: (SearchDateFilter) -> Unit,
     onCustomDateRangeSelected: (Long, Long) -> Unit,
+    onSortOrderSelected: (SearchSortOrder) -> Unit = {},
+    onRetry: () -> Unit = {},
     onResetFilters: () -> Unit,
     onClearAll: () -> Unit,
     onCommitHistory: () -> Unit,
@@ -118,6 +125,7 @@ fun SmartSearchScreen(
 ) {
     val focusRequester = remember { FocusRequester() }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -260,9 +268,7 @@ fun SmartSearchScreen(
                         if (uiState.criteria.query.isNotEmpty()) {
                             IconButton(
                                 onClick = { onQueryChanged("") },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("smart_search_clear_button")
+                                modifier = Modifier.testTag("smart_search_clear_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -395,6 +401,76 @@ fun SmartSearchScreen(
                 modifier = Modifier.padding(top = 4.dp)
             )
 
+            if (!uiState.hasReadSmsPermission) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("search_permission_notice")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "SMS permission is required to search your SMS and MMS messages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (uiState.errorMessage != null && !uiState.showErrorState) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("search_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = uiState.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("search_retry_button")
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+
             when {
                 uiState.showHistoryEmptyState -> {
                     SearchHistoryAndQuickFiltersContent(
@@ -408,16 +484,40 @@ fun SmartSearchScreen(
                     )
                 }
 
-                uiState.showNoResults -> {
+                uiState.showErrorState -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .testTag("search_error_state"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EmptyStateView(
+                            title = "Search unavailable",
+                            subtitle = uiState.errorMessage
+                                ?: "Unable to search your messages right now. Please try again.",
+                            actionLabel = "Retry",
+                            onActionClick = onRetry
+                        )
+                    }
+                }
+
+                uiState.showNoResults -> {
+                    val emptySubtitle = if (uiState.criteria.trimmedQuery.isNotEmpty()) {
+                        "No SMS or MMS messages matched \"${uiState.criteria.trimmedQuery}\" with your current filters."
+                    } else {
+                        "No SMS or MMS messages matched your selected filters."
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                            .testTag("search_empty_state"),
                         contentAlignment = Alignment.Center
                     ) {
                         EmptyStateView(
                             title = "No matching messages",
-                            subtitle = "No SMS or MMS messages matched your current search or filters.",
+                            subtitle = emptySubtitle,
                             actionLabel = "Clear search & filters",
                             onActionClick = onClearAll
                         )
@@ -440,12 +540,49 @@ fun SmartSearchScreen(
                         if (uiState.results.isNotEmpty()) {
                             item(key = "results_count_header") {
                                 val count = uiState.results.size
-                                Text(
-                                    text = if (count == 1) "1 matching message" else "$count matching messages",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (count == 1) "1 matching message" else "$count matching messages",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Box {
+                                        FilterChip(
+                                            selected = uiState.criteria.sortOrder != SearchSortOrder.NEWEST_FIRST,
+                                            onClick = { showSortMenu = true },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SwapVert,
+                                                    contentDescription = "Sort results by date",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = { Text(uiState.criteria.sortOrder.label) },
+                                            modifier = Modifier.testTag("search_sort_toggle")
+                                        )
+                                        DropdownMenu(
+                                            expanded = showSortMenu,
+                                            onDismissRequest = { showSortMenu = false }
+                                        ) {
+                                            SearchSortOrder.entries.forEach { order ->
+                                                DropdownMenuItem(
+                                                    text = { Text(order.label) },
+                                                    onClick = {
+                                                        showSortMenu = false
+                                                        onSortOrderSelected(order)
+                                                    },
+                                                    modifier = Modifier.testTag("search_sort_${order.name}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             items(
@@ -577,8 +714,7 @@ private fun SearchHistoryAndQuickFiltersContent(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = { onRemoveRecentSearch(term) },
-                            modifier = Modifier.size(36.dp)
+                            onClick = { onRemoveRecentSearch(term) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

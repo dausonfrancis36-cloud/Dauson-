@@ -25,13 +25,19 @@ enum class SearchDateFilter(val label: String) {
     CUSTOM_RANGE("Date range")
 }
 
+enum class SearchSortOrder(val label: String) {
+    NEWEST_FIRST("Newest first"),
+    OLDEST_FIRST("Oldest first")
+}
+
 data class SearchCriteria(
     val query: String = "",
     val protocolFilter: SearchProtocolFilter = SearchProtocolFilter.ALL,
     val attachmentFilter: SearchAttachmentFilter = SearchAttachmentFilter.ANY_MESSAGE,
     val dateFilter: SearchDateFilter = SearchDateFilter.ANY_TIME,
     val customStartMillis: Long? = null,
-    val customEndMillis: Long? = null
+    val customEndMillis: Long? = null,
+    val sortOrder: SearchSortOrder = SearchSortOrder.NEWEST_FIRST
 ) {
     val trimmedQuery: String
         get() = query.trim()
