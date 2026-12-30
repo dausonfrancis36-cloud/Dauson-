@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -124,6 +125,7 @@ fun InboxScreen(
     onDismissNotificationBanner: () -> Unit = {},
     onOpenSettingsSheet: () -> Unit,
     onOpenSmartSearch: () -> Unit = {},
+    onOpenOfflineGroups: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -426,6 +428,17 @@ fun InboxScreen(
                                 }
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = onOpenOfflineGroups,
+                        modifier = Modifier.testTag("inbox_offline_groups_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WifiTethering,
+                            contentDescription = "Offline group chat",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     IconButton(

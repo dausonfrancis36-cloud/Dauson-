@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.schedule.ScheduledMessageStore
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PhoneNumberValidator
 import com.example.data.sms.PhoneValidationResult
@@ -22,9 +23,14 @@ import com.example.domain.model.MuteDurationOption
 import com.example.domain.model.PendingMessageFingerprint
 import com.example.domain.model.QuotedReplyFormatter
 import com.example.domain.model.ReplyReference
+import com.example.domain.model.ScheduleValidationResult
+import com.example.domain.model.ScheduledMessage
+import com.example.domain.model.ScheduledMessageStatus
+import com.example.domain.model.ScheduledMessageValidator
 import com.example.domain.model.SimCardInfo
 import com.example.domain.model.SmsMessage
 import com.example.domain.conversation.ConversationStateManager
+import com.example.platform.schedule.ScheduledSmsScheduler
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,8 +38,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 data class ChatUiState(
     val threadId: Long = -1L,
@@ -57,7 +65,9 @@ data class ChatUiState(
     val selectedMessageKeys: Set<String> = emptySet(),
     val reactionsByMessageKey: Map<String, MessageReactionType> = emptyMap(),
     val replyTarget: SmsMessage? = null,
-    val replyReferencesByMessageKey: Map<String, ReplyReference> = emptyMap()
+    val replyReferencesByMessageKey: Map<String, ReplyReference> = emptyMap(),
+    val scheduledMessages: List<ScheduledMessage> = emptyList(),
+    val canScheduleExactAlarms: Boolean = true
 ) {
     val displayTitle: String
         get() = contactName?.takeIf { it.isNotBlank() } ?: formattedAddress.ifBlank { address }
@@ -77,7 +87,9 @@ class ChatViewModel(
     private val address: String,
     initialDraft: String?,
     private val smsRepository: SmsRepository,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val scheduledMessageStore: ScheduledMessageStore? = null,
+    private val scheduledSmsScheduler: ScheduledSmsScheduler? = null
 ) : ViewModel() {
 
     private val _inputText = MutableStateFlow(initialDraft.orEmpty())
@@ -154,7 +166,8 @@ class ChatViewModel(
         _selectedMessageKeys,
         preferencesRepository.messageReactions,
         _replyTarget,
-        preferencesRepository.replyReferences
+        preferencesRepository.replyReferences,
+        scheduledMessageStore?.scheduledMessages ?: flowOf<List<ScheduledMessage>>(emptyList())
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<SmsMessage>
@@ -174,6 +187,8 @@ class ChatViewModel(
         val rawReplyTarget = values[12] as SmsMessage?
         @Suppress("UNCHECKED_CAST")
         val repliesMap = values[13] as Map<String, ReplyReference>
+        @Suppress("UNCHECKED_CAST")
+        val allScheduled = values[14] as List<ScheduledMessage>
 
         val validMessageKeys = messages.map { it.selectionKey }.toSet()
         val sanitizedSelectedMsgKeys = rawSelectedMsgKeys.intersect(validMessageKeys)
@@ -194,6 +209,11 @@ class ChatViewModel(
         }
         val resolvedThreadId = messages.lastOrNull { it.threadId > 0L }?.threadId ?: initialThreadId
         val resolvedKey = ConversationKeyHelper.keyFor(address, resolvedThreadId)
+        val threadScheduled = allScheduled.filter { item ->
+            item.status != ScheduledMessageStatus.SENT &&
+                (item.conversationKey == resolvedKey ||
+                    ContactsDataSource.normalizePhoneKey(item.address) == canonicalAddrKey)
+        }
         val activeSims = cellular.activeSims
         val effectiveSimId = when {
             activeSims.isEmpty() -> null
@@ -226,7 +246,9 @@ class ChatViewModel(
             selectedMessageKeys = sanitizedSelectedMsgKeys,
             reactionsByMessageKey = reactionsMap.filterKeys { it in validMessageKeys },
             replyTarget = sanitizedReplyTarget,
-            replyReferencesByMessageKey = repliesMap.filterKeys { it in validMessageKeys }
+            replyReferencesByMessageKey = repliesMap.filterKeys { it in validMessageKeys },
+            scheduledMessages = threadScheduled,
+            canScheduleExactAlarms = scheduledSmsScheduler?.canScheduleExactAlarms() ?: true
         )
     }.stateIn(
         scope = viewModelScope,
@@ -595,12 +617,81 @@ class ChatViewModel(
         }
     }
 
+    fun scheduleMessage(scheduledAtMillis: Long) {
+        val scheduler = scheduledSmsScheduler ?: run {
+            _events.tryEmit("Scheduling is unavailable right now.")
+            return
+        }
+        val currentState = uiState.value
+        val body = _inputText.value.trim()
+        when (val check = ScheduledMessageValidator.validate(address, body, scheduledAtMillis)) {
+            is ScheduleValidationResult.Invalid -> {
+                _events.tryEmit(check.message)
+                return
+            }
+            ScheduleValidationResult.Valid -> Unit
+        }
+        if (!currentState.hasSendPermission) {
+            _events.tryEmit("Grant SMS permission before scheduling a message.")
+            return
+        }
+
+        viewModelScope.launch {
+            val scheduled = ScheduledMessage(
+                id = UUID.randomUUID().toString(),
+                conversationKey = currentState.conversationKey,
+                threadId = currentState.threadId,
+                address = address,
+                body = body,
+                scheduledAtMillis = scheduledAtMillis,
+                subscriptionId = currentState.selectedSimId,
+                status = ScheduledMessageStatus.SCHEDULED,
+                isExactAlarm = scheduler.canScheduleExactAlarms()
+            )
+            val result = scheduler.scheduleNew(scheduled)
+            if (result.scheduled) {
+                _inputText.value = ""
+                preferencesRepository.saveDraft(draftKey, "")
+                val notice = if (result.isExact) {
+                    "SMS scheduled"
+                } else {
+                    "SMS scheduled (exact alarm restricted; delivery may be approximate)"
+                }
+                _events.tryEmit(notice)
+            } else {
+                _events.tryEmit(result.errorMessage ?: "Failed to schedule SMS.")
+            }
+        }
+    }
+
+    fun cancelScheduledMessage(id: String) {
+        val scheduler = scheduledSmsScheduler ?: return
+        viewModelScope.launch {
+            scheduler.cancelAndDelete(id)
+            _events.tryEmit("Scheduled SMS removed")
+        }
+    }
+
+    fun retryScheduledMessage(id: String) {
+        val scheduler = scheduledSmsScheduler ?: return
+        viewModelScope.launch {
+            val result = scheduler.dispatch(id, allowRetryFromFailed = true)
+            result.onSuccess {
+                _events.tryEmit("Scheduled SMS sent")
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Retry failed")
+            }
+        }
+    }
+
     class Factory(
         private val threadId: Long,
         private val address: String,
         private val initialDraft: String?,
         private val smsRepository: SmsRepository,
-        private val preferencesRepository: UserPreferencesRepository
+        private val preferencesRepository: UserPreferencesRepository,
+        private val scheduledMessageStore: ScheduledMessageStore? = null,
+        private val scheduledSmsScheduler: ScheduledSmsScheduler? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -609,7 +700,9 @@ class ChatViewModel(
                 address = address,
                 initialDraft = initialDraft,
                 smsRepository = smsRepository,
-                preferencesRepository = preferencesRepository
+                preferencesRepository = preferencesRepository,
+                scheduledMessageStore = scheduledMessageStore,
+                scheduledSmsScheduler = scheduledSmsScheduler
             ) as T
         }
     }

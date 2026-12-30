@@ -4,6 +4,9 @@
     <uses-feature
         android:name="android.hardware.telephony"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.wifi.direct"
+        android:required="false" />
 
     <!-- Native offline SMS, MMS, Contacts, Dual-SIM, Location share, and Notification permissions -->
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -16,6 +19,21 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Message Scheduling permissions -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- Offline Group Chat (nearby Wi-Fi Direct + local TCP sockets; no cloud servers) -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
 
     <application
         android:name=".SwiftSmsApplication"
@@ -98,6 +116,23 @@
         <receiver
             android:name=".platform.sms.SmsStatusReceiver"
             android:exported="false" />
+
+        <!-- Internal receiver that dispatches scheduled SMS alarms -->
+        <receiver
+            android:name=".platform.schedule.ScheduledSmsReceiver"
+            android:exported="false" />
+
+        <!-- Re-arms pending scheduled SMS alarms after reboot, app update, or clock changes -->
+        <receiver
+            android:name=".platform.schedule.ScheduledSmsBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Service for quick-reply via phone call / respond-via-message (Default SMS requirement) -->
         <service

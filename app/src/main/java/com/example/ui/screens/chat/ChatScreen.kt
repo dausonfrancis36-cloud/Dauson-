@@ -64,6 +64,7 @@ import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ScheduleSend
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -166,6 +167,9 @@ fun ChatScreen(
     onRemoveReaction: (SmsMessage) -> Unit = {},
     onStartReply: (SmsMessage) -> Unit = {},
     onCancelReply: () -> Unit = {},
+    onScheduleMessage: (Long) -> Unit = {},
+    onCancelScheduledMessage: (String) -> Unit = {},
+    onRetryScheduledMessage: (String) -> Unit = {},
     highlightMessageKey: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -183,6 +187,7 @@ fun ChatScreen(
     var showMuteDialog by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
     var detectedLocationText by remember { mutableStateOf<String?>(null) }
     var detectedLatLng by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var isLoadingLocation by remember { mutableStateOf(false) }
@@ -411,6 +416,18 @@ fun ChatScreen(
                 onMuteConversation(option)
             },
             onDismiss = { showMuteDialog = false }
+        )
+    }
+
+    if (showScheduleDialog) {
+        ScheduleMessageDialog(
+            messageBody = uiState.inputText,
+            canScheduleExactAlarms = uiState.canScheduleExactAlarms,
+            onConfirmSchedule = { scheduledAt ->
+                showScheduleDialog = false
+                onScheduleMessage(scheduledAt)
+            },
+            onDismiss = { showScheduleDialog = false }
         )
     }
 
@@ -840,11 +857,15 @@ fun ChatScreen(
                     inputText = uiState.inputText,
                     pendingAttachments = uiState.pendingAttachments,
                     replyPreview = replyPreview,
+                    scheduledMessages = uiState.scheduledMessages,
                     isSending = uiState.isSending,
                     canSend = uiState.hasSendPermission &&
                         !hasUnsupported &&
                         (uiState.inputText.isNotBlank() || hasAttachments) &&
                         uiState.cellularStatus.canAttemptSend,
+                    canSchedule = uiState.hasSendPermission &&
+                        uiState.inputText.isNotBlank() &&
+                        !hasAttachments,
                     availableSims = uiState.availableSims,
                     selectedSimId = uiState.selectedSimId,
                     validationError = uiState.validationError,
@@ -854,7 +875,10 @@ fun ChatScreen(
                     onShareExternal = { att -> shareAttachmentViaChooser(context, att) },
                     onInputChanged = onInputChanged,
                     onSimSelected = onSimSelected,
-                    onSendClick = onSendClick
+                    onSendClick = onSendClick,
+                    onScheduleClick = { showScheduleDialog = true },
+                    onCancelScheduled = onCancelScheduledMessage,
+                    onRetryScheduled = onRetryScheduledMessage
                 )
             }
         }
@@ -1153,8 +1177,10 @@ private fun ChatComposerBar(
     inputText: String,
     pendingAttachments: List<MessageAttachment>,
     replyPreview: ReplyReference?,
+    scheduledMessages: List<com.example.domain.model.ScheduledMessage>,
     isSending: Boolean,
     canSend: Boolean,
+    canSchedule: Boolean,
     availableSims: List<SimCardInfo>,
     selectedSimId: Int?,
     validationError: String?,
@@ -1164,7 +1190,10 @@ private fun ChatComposerBar(
     onShareExternal: (MessageAttachment) -> Unit,
     onInputChanged: (String) -> Unit,
     onSimSelected: (Int) -> Unit,
-    onSendClick: () -> Unit
+    onSendClick: () -> Unit,
+    onScheduleClick: () -> Unit,
+    onCancelScheduled: (String) -> Unit,
+    onRetryScheduled: (String) -> Unit
 ) {
     val smsStats = remember(inputText) {
         if (inputText.length > 90) {
@@ -1192,6 +1221,14 @@ private fun ChatComposerBar(
                 .navigationBarsPadding()
         ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            if (scheduledMessages.isNotEmpty()) {
+                ScheduledMessagesBanner(
+                    scheduledMessages = scheduledMessages,
+                    onCancelScheduled = onCancelScheduled,
+                    onRetryScheduled = onRetryScheduled
+                )
+            }
 
             if (replyPreview != null) {
                 QuotedReplyComposerBanner(
@@ -1327,6 +1364,23 @@ private fun ChatComposerBar(
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
+
+                if (canSchedule) {
+                    IconButton(
+                        onClick = onScheduleClick,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("schedule_message_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScheduleSend,
+                            contentDescription = "Schedule SMS",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
 
                 val sendEnabled = canSend && !isSending
                 val sendScale by animateFloatAsState(

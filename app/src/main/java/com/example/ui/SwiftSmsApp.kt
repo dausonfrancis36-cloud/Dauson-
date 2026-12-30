@@ -52,6 +52,8 @@ import com.example.ui.screens.inbox.InboxScreen
 import com.example.ui.screens.inbox.InboxViewModel
 import com.example.ui.screens.newmessage.NewMessageScreen
 import com.example.ui.screens.newmessage.NewMessageViewModel
+import com.example.ui.screens.offline.OfflineGroupChatScreen
+import com.example.ui.screens.offline.OfflineGroupChatViewModel
 import com.example.ui.screens.search.SmartSearchScreen
 import com.example.ui.screens.search.SmartSearchViewModel
 import com.example.ui.screens.settings.SettingsSheet
@@ -69,6 +71,7 @@ private object Routes {
     const val ARCHIVED = "archived"
     const val SEARCH = "search"
     const val NEW_MESSAGE = "new_message"
+    const val OFFLINE_GROUPS = "offline_groups"
     const val CHAT = "chat?threadId={threadId}&address={address}&draft={draft}&highlight={highlight}"
 
     fun chatRoute(
@@ -87,6 +90,7 @@ private object Routes {
 private sealed interface TabletDetailPane {
     data object None : TabletDetailPane
     data object NewMessage : TabletDetailPane
+    data object OfflineGroups : TabletDetailPane
     data class Chat(
         val threadId: Long,
         val address: String,
@@ -378,6 +382,10 @@ fun SwiftSmsApp(
                                     inboxViewModel.clearSelection()
                                     listPane = TabletListPane.SEARCH
                                 },
+                                onOpenOfflineGroups = {
+                                    inboxViewModel.clearSelection()
+                                    detailPane = TabletDetailPane.OfflineGroups
+                                },
                                 modifier = Modifier
                                     .width(380.dp)
                                     .fillMaxHeight()
@@ -430,6 +438,37 @@ fun SwiftSmsApp(
                                 )
                             }
 
+                            TabletDetailPane.OfflineGroups -> {
+                                BackHandler {
+                                    detailPane = TabletDetailPane.None
+                                }
+                                val offlineVm: OfflineGroupChatViewModel = viewModel(
+                                    key = "tablet_offline_groups",
+                                    factory = OfflineGroupChatViewModel.Factory(
+                                        store = appContainer.offlineGroupStore,
+                                        wifiDirectManager = appContainer.wifiDirectGroupManager
+                                    )
+                                )
+                                val offlineState by offlineVm.uiState.collectAsStateWithLifecycle()
+                                OfflineGroupChatScreen(
+                                    uiState = offlineState,
+                                    events = offlineVm.events,
+                                    showBackButton = false,
+                                    onBackClick = { detailPane = TabletDetailPane.None },
+                                    onRefreshCompatibility = offlineVm::refreshCompatibility,
+                                    onSelectGroup = offlineVm::selectGroup,
+                                    onCreateGroup = offlineVm::createGroup,
+                                    onAddParticipant = offlineVm::addParticipantToSelectedGroup,
+                                    onHostGroup = offlineVm::hostSelectedGroup,
+                                    onDiscoverPeers = offlineVm::discoverNearbyPeers,
+                                    onConnectPeer = offlineVm::connectToPeer,
+                                    onDisconnect = offlineVm::disconnect,
+                                    onInputChanged = offlineVm::onInputChanged,
+                                    onSendMessage = offlineVm::sendMessage,
+                                    onDeleteGroup = offlineVm::deleteSelectedGroup
+                                )
+                            }
+
                             is TabletDetailPane.Chat -> {
                                 val chatViewModel: ChatViewModel = viewModel(
                                     key = "tablet_chat_${pane.threadId}_${pane.address}",
@@ -438,7 +477,9 @@ fun SwiftSmsApp(
                                         address = pane.address,
                                         initialDraft = pane.draft,
                                         smsRepository = appContainer.smsRepository,
-                                        preferencesRepository = appContainer.userPreferencesRepository
+                                        preferencesRepository = appContainer.userPreferencesRepository,
+                                        scheduledMessageStore = appContainer.scheduledMessageStore,
+                                        scheduledSmsScheduler = appContainer.scheduledSmsScheduler
                                     )
                                 )
                                 val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
@@ -484,6 +525,9 @@ fun SwiftSmsApp(
                                     onRemoveReaction = chatViewModel::removeReaction,
                                     onStartReply = chatViewModel::startReplyToMessage,
                                     onCancelReply = chatViewModel::cancelReply,
+                                    onScheduleMessage = chatViewModel::scheduleMessage,
+                                    onCancelScheduledMessage = chatViewModel::cancelScheduledMessage,
+                                    onRetryScheduledMessage = chatViewModel::retryScheduledMessage,
                                     highlightMessageKey = pane.highlightMessageKey
                                 )
                             }
@@ -594,7 +638,39 @@ fun SwiftSmsApp(
                             onOpenSmartSearch = {
                                 inboxViewModel.clearSelection()
                                 navController.navigate(Routes.SEARCH)
+                            },
+                            onOpenOfflineGroups = {
+                                inboxViewModel.clearSelection()
+                                navController.navigate(Routes.OFFLINE_GROUPS)
                             }
+                        )
+                    }
+
+                    composable(Routes.OFFLINE_GROUPS) {
+                        val offlineVm: OfflineGroupChatViewModel = viewModel(
+                            key = "phone_offline_groups",
+                            factory = OfflineGroupChatViewModel.Factory(
+                                store = appContainer.offlineGroupStore,
+                                wifiDirectManager = appContainer.wifiDirectGroupManager
+                            )
+                        )
+                        val offlineState by offlineVm.uiState.collectAsStateWithLifecycle()
+                        OfflineGroupChatScreen(
+                            uiState = offlineState,
+                            events = offlineVm.events,
+                            showBackButton = true,
+                            onBackClick = { navController.popBackStack() },
+                            onRefreshCompatibility = offlineVm::refreshCompatibility,
+                            onSelectGroup = offlineVm::selectGroup,
+                            onCreateGroup = offlineVm::createGroup,
+                            onAddParticipant = offlineVm::addParticipantToSelectedGroup,
+                            onHostGroup = offlineVm::hostSelectedGroup,
+                            onDiscoverPeers = offlineVm::discoverNearbyPeers,
+                            onConnectPeer = offlineVm::connectToPeer,
+                            onDisconnect = offlineVm::disconnect,
+                            onInputChanged = offlineVm::onInputChanged,
+                            onSendMessage = offlineVm::sendMessage,
+                            onDeleteGroup = offlineVm::deleteSelectedGroup
                         )
                     }
 
@@ -734,7 +810,9 @@ fun SwiftSmsApp(
                                 address = address,
                                 initialDraft = draft,
                                 smsRepository = appContainer.smsRepository,
-                                preferencesRepository = appContainer.userPreferencesRepository
+                                preferencesRepository = appContainer.userPreferencesRepository,
+                                scheduledMessageStore = appContainer.scheduledMessageStore,
+                                scheduledSmsScheduler = appContainer.scheduledSmsScheduler
                             )
                         )
                         val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
@@ -780,6 +858,9 @@ fun SwiftSmsApp(
                             onRemoveReaction = chatViewModel::removeReaction,
                             onStartReply = chatViewModel::startReplyToMessage,
                             onCancelReply = chatViewModel::cancelReply,
+                            onScheduleMessage = chatViewModel::scheduleMessage,
+                            onCancelScheduledMessage = chatViewModel::cancelScheduledMessage,
+                            onRetryScheduledMessage = chatViewModel::retryScheduledMessage,
                             highlightMessageKey = highlightKey
                         )
                     }
