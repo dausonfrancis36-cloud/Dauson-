@@ -35,6 +35,9 @@
         android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32" />
 
+    <!-- User-approved in-app APK update installation (for official GitHub releases outside Play Store) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:name=".SwiftSmsApplication"
         android:allowBackup="true"

@@ -50,6 +50,7 @@ import com.example.platform.backup.SmsBackupManager
 import com.example.platform.sms.DefaultSmsHelper
 import kotlinx.coroutines.launch
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.archived.ArchivedConversationsScreen
 import com.example.ui.screens.chat.ChatScreen
 import com.example.ui.screens.chat.ChatViewModel
@@ -134,6 +135,13 @@ fun SwiftSmsApp(
     var backupRestoreMessage by remember { mutableStateOf<String?>(null) }
     var backupRestoreIsError by remember { mutableStateOf(false) }
     var pendingRestorePreview by remember { mutableStateOf<RestorePreview?>(null) }
+
+    val updateStatus by appContainer.appUpdateManager.status.collectAsStateWithLifecycle()
+    var showUpdateDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        appContainer.appUpdateManager.checkForUpdates(force = false)
+    }
 
     val createBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -246,6 +254,7 @@ fun SwiftSmsApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 inboxViewModel.onPermissionsUpdated()
+                appContainer.appUpdateManager.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -449,6 +458,8 @@ fun SwiftSmsApp(
                                     inboxViewModel.clearSelection()
                                     detailPane = TabletDetailPane.OfflineGroups
                                 },
+                                updateStatus = updateStatus,
+                                onUpdateIndicatorClick = { showUpdateDialog = true },
                                 modifier = Modifier
                                     .width(380.dp)
                                     .fillMaxHeight()
@@ -705,7 +716,9 @@ fun SwiftSmsApp(
                             onOpenOfflineGroups = {
                                 inboxViewModel.clearSelection()
                                 navController.navigate(Routes.OFFLINE_GROUPS)
-                            }
+                            },
+                            updateStatus = updateStatus,
+                            onUpdateIndicatorClick = { showUpdateDialog = true }
                         )
                     }
 
@@ -998,10 +1011,50 @@ fun SwiftSmsApp(
                         }
                     },
                     onDismissRestorePreview = { pendingRestorePreview = null },
+                    updateStatus = updateStatus,
+                    onCheckForUpdates = {
+                        coroutineScope.launch {
+                            val result = appContainer.appUpdateManager.checkForUpdates(force = true)
+                            if (result is com.example.domain.model.UpdateCheckResult.Available) {
+                                showSettingsSheet = false
+                                showUpdateDialog = true
+                            }
+                        }
+                    },
+                    onOpenUpdateDialog = {
+                        showSettingsSheet = false
+                        showUpdateDialog = true
+                    },
                     onDismiss = {
                         pendingRestorePreview = null
                         showSettingsSheet = false
                     }
+                )
+            }
+
+            if (showUpdateDialog && updateStatus.activeRelease != null) {
+                UpdateAvailableDialog(
+                    installedVersionName = appContainer.appUpdateManager.installedVersionName,
+                    updateStatus = updateStatus,
+                    onDownloadClick = { release ->
+                        coroutineScope.launch {
+                            appContainer.appUpdateManager.downloadAndVerifyUpdate(release)
+                        }
+                    },
+                    onCancelDownloadClick = {
+                        appContainer.appUpdateManager.cancelDownload()
+                    },
+                    onInstallClick = {
+                        val ready = updateStatus as? com.example.domain.model.UpdateStatus.ReadyToInstall
+                            ?: return@UpdateAvailableDialog
+                        appContainer.appUpdateManager.launchInstaller(ready.release, ready.verifiedInfo)
+                    },
+                    onGrantInstallPermissionClick = {
+                        appContainer.appUpdateManager.createUnknownSourcesPermissionIntent()?.let { intent ->
+                            runCatching { context.startActivity(intent) }
+                        }
+                    },
+                    onDismiss = { showUpdateDialog = false }
                 )
             }
         }

@@ -9,6 +9,7 @@ import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.SmsRepository
 import com.example.platform.offline.WifiDirectGroupManager
 import com.example.platform.schedule.ScheduledSmsScheduler
+import com.example.platform.update.AppUpdateManager
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -46,5 +47,9 @@ class AppContainer(context: Context) {
             context = appContext,
             store = offlineGroupStore
         )
+    }
+
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(context = appContext)
     }
 }

@@ -19,6 +19,20 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val envUpdateRepo = rootProject.file(".env").takeIf { it.isFile }?.readLines()
+      ?.firstOrNull { it.trim().startsWith("UPDATE_GITHUB_REPO=") }
+      ?.substringAfter("=")?.trim()?.trim('"')
+    val configuredUpdateRepo = (project.findProperty("UPDATE_GITHUB_REPO") as? String)
+      ?.takeIf { it.isNotBlank() }
+      ?: System.getenv("UPDATE_GITHUB_REPO")?.takeIf { it.isNotBlank() }
+      ?: envUpdateRepo?.takeIf { it.isNotBlank() }
+      ?: ""
+    buildConfigField(
+      "String",
+      "UPDATE_GITHUB_REPO",
+      "\"${configuredUpdateRepo.replace("\"", "").replace("\\", "")}\""
+    )
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -86,6 +100,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("UPDATE_GITHUB_REPO")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

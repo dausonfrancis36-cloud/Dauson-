@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,11 +70,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.sms.PermissionSnapshot
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.RestorePreview
 import com.example.domain.model.ThemeMode
+import com.example.domain.model.UpdateStatus
 import com.example.ui.theme.ThemeCatalog
 import java.text.DateFormat
 import java.util.Date
@@ -105,6 +108,9 @@ fun SettingsSheet(
     pendingRestorePreview: RestorePreview? = null,
     onConfirmRestore: () -> Unit = {},
     onDismissRestorePreview: () -> Unit = {},
+    updateStatus: UpdateStatus = UpdateStatus.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -543,6 +549,78 @@ fun SettingsSheet(
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
+
+                    val updateSubtitle = when (updateStatus) {
+                        is UpdateStatus.Checking -> "Checking GitHub releases..."
+                        is UpdateStatus.NotConfigured -> "GitHub release repo not configured yet"
+                        is UpdateStatus.UpToDate -> "Up to date (v${updateStatus.installedVersion})"
+                        is UpdateStatus.UpdateAvailable -> "Version ${updateStatus.release.versionName} available"
+                        is UpdateStatus.Downloading -> "Downloading update..."
+                        is UpdateStatus.Verifying -> "Verifying update APK..."
+                        is UpdateStatus.ReadyToInstall -> "Ready to install v${updateStatus.release.versionName}"
+                        is UpdateStatus.PermissionRequired -> "Allow install permission to finish update"
+                        is UpdateStatus.Installing -> "Installer opened"
+                        is UpdateStatus.Error -> updateStatus.message
+                        UpdateStatus.Idle -> "Current version v${BuildConfig.VERSION_NAME}"
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "App Updates",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = updateSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (updateStatus is UpdateStatus.Error) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    if (updateStatus.showsAvailableIndicator) {
+                                        onOpenUpdateDialog()
+                                    } else {
+                                        onCheckForUpdates()
+                                    }
+                                },
+                                enabled = updateStatus !is UpdateStatus.Checking,
+                                modifier = Modifier.testTag("settings_check_updates_button")
+                            ) {
+                                Text(if (updateStatus.showsAvailableIndicator) "View" else "Check")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),

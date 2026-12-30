@@ -80,6 +80,7 @@ import com.example.domain.model.CellularReadiness
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.Conversation
 import com.example.domain.model.MuteDurationOption
+import com.example.domain.model.UpdateStatus
 import com.example.ui.components.AvatarBadge
 import com.example.ui.components.CellularWarningBanner
 import com.example.ui.components.ConversationListItem
@@ -89,6 +90,7 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MuteConversationDialog
 import com.example.ui.components.NotificationPermissionBanner
 import com.example.ui.components.PermissionGateView
+import com.example.ui.components.UpdateAvailableIndicator
 import com.example.ui.util.ClipboardHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -126,6 +128,8 @@ fun InboxScreen(
     onOpenSettingsSheet: () -> Unit,
     onOpenSmartSearch: () -> Unit = {},
     onOpenOfflineGroups: () -> Unit = {},
+    updateStatus: UpdateStatus = UpdateStatus.Idle,
+    onUpdateIndicatorClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -408,6 +412,12 @@ fun InboxScreen(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
+                                )
+                            }
+                            if (updateStatus.showsAvailableIndicator) {
+                                UpdateAvailableIndicator(
+                                    updateStatus = updateStatus,
+                                    onClick = onUpdateIndicatorClick
                                 )
                             }
                         }
