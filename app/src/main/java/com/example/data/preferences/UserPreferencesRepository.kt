@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.conversation.ConversationStateManager
 import com.example.domain.model.AppThemePreset
+import com.example.domain.model.BackupConversationMeta
 import com.example.domain.model.BubbleStyle
 import com.example.domain.model.ChatAppearancePreferences
 import com.example.domain.model.ChatBackgroundStyle
@@ -269,6 +270,51 @@ class UserPreferencesRepository(private val context: Context) {
                 localReadUntilByKey = current.localReadUntilByKey - keySet
             )
         }
+    }
+
+    /**
+     * Merges restored conversation metadata without removing any existing user preferences.
+     */
+    suspend fun mergeRestoredConversationMeta(metaList: List<BackupConversationMeta>): Int {
+        if (metaList.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var mergedCount = 0
+        editConversationManagement { current ->
+            val pins = current.pinnedKeys.toMutableSet()
+            val archives = current.archivedKeys.toMutableSet()
+            val unread = current.manualUnreadKeys.toMutableSet()
+            val mutes = current.mutedUntilByKey.toMutableMap()
+
+            for (meta in metaList) {
+                val key = meta.conversationKey.trim()
+                if (key.isBlank()) continue
+                var touched = false
+                if (meta.isPinned && key !in archives && pins.add(key)) touched = true
+                if (meta.isArchived && key !in pins && archives.add(key)) touched = true
+                if (meta.isMarkedUnread && unread.add(key)) touched = true
+                val muteUntil = meta.mutedUntilMillis
+                if (muteUntil != null &&
+                    (muteUntil == ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS || muteUntil > now)
+                ) {
+                    val existingMute = mutes[key]
+                    if (existingMute == null ||
+                        (existingMute != ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS &&
+                            (muteUntil == ConversationManagementPrefs.MUTE_INDEFINITELY_MILLIS || muteUntil > existingMute))
+                    ) {
+                        mutes[key] = muteUntil
+                        touched = true
+                    }
+                }
+                if (touched) mergedCount++
+            }
+            current.copy(
+                pinnedKeys = pins,
+                archivedKeys = archives,
+                manualUnreadKeys = unread,
+                mutedUntilByKey = mutes
+            )
+        }
+        return mergedCount
     }
 
     /**

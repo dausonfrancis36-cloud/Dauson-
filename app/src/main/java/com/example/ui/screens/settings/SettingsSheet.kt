@@ -26,27 +26,34 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PermContactCalendar
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,8 +72,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.sms.PermissionSnapshot
 import com.example.domain.model.ChatAppearancePreferences
+import com.example.domain.model.RestorePreview
 import com.example.domain.model.ThemeMode
 import com.example.ui.theme.ThemeCatalog
+import java.text.DateFormat
+import java.util.Date
 
 enum class SettingsTab {
     GENERAL,
@@ -87,6 +97,14 @@ fun SettingsSheet(
     onRequestNotificationPermission: () -> Unit = {},
     onRequestContactsPermission: () -> Unit,
     onRequestPhoneStatePermission: () -> Unit,
+    onCreateBackup: () -> Unit = {},
+    onPickRestoreBackup: () -> Unit = {},
+    backupRestoreBusy: Boolean = false,
+    backupRestoreMessage: String? = null,
+    backupRestoreIsError: Boolean = false,
+    pendingRestorePreview: RestorePreview? = null,
+    onConfirmRestore: () -> Unit = {},
+    onDismissRestorePreview: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -426,6 +444,104 @@ fun SettingsSheet(
                         onActionClick = onRequestPhoneStatePermission
                     )
 
+                    Spacer(modifier = Modifier.height(18.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "Backup & Restore",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = "Save SMS, MMS, and conversation settings to a file you choose. Restore merges missing messages safely without overwriting existing ones.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onCreateBackup,
+                                    enabled = !backupRestoreBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_create_backup_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Backup,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Backup")
+                                }
+
+                                OutlinedButton(
+                                    onClick = onPickRestoreBackup,
+                                    enabled = !backupRestoreBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_restore_backup_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Restore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Restore")
+                                }
+                            }
+
+                            if (backupRestoreBusy) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+
+                            if (!backupRestoreMessage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    color = if (backupRestoreIsError) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_backup_status_message")
+                                ) {
+                                    Text(
+                                        text = backupRestoreMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (backupRestoreIsError) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Surface(
@@ -456,6 +572,81 @@ fun SettingsSheet(
                 }
             }
         }
+    }
+
+    if (pendingRestorePreview != null) {
+        val dateText = remember(pendingRestorePreview.bundle.createdAtMillis) {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                .format(Date(pendingRestorePreview.bundle.createdAtMillis))
+        }
+        val canRestore = pendingRestorePreview.hasReadSmsPermission &&
+            pendingRestorePreview.isDefaultSmsApp &&
+            !backupRestoreBusy
+
+        AlertDialog(
+            onDismissRequest = onDismissRestorePreview,
+            modifier = Modifier.testTag("restore_confirmation_dialog"),
+            title = { Text("Restore Backup?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Backup created: $dateText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "SMS: ${pendingRestorePreview.newSmsToRestore} new to add, ${pendingRestorePreview.duplicateSmsToSkip} duplicate(s) skipped (total ${pendingRestorePreview.totalSms}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "MMS: ${pendingRestorePreview.newMmsToRestore} new to add, ${pendingRestorePreview.duplicateMmsToSkip} duplicate(s) skipped (total ${pendingRestorePreview.totalMms}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (pendingRestorePreview.conversationMetaCount > 0) {
+                        Text(
+                            text = "Conversation settings: ${pendingRestorePreview.conversationMetaCount} entry(ies) will be merged.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "Existing messages will not be overwritten or deleted.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (!pendingRestorePreview.hasReadSmsPermission) {
+                        Text(
+                            text = "Grant SMS permission first to restore messages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (!pendingRestorePreview.isDefaultSmsApp) {
+                        Text(
+                            text = "Set Dauson SMS as your default SMS app first to restore messages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmRestore,
+                    enabled = canRestore,
+                    modifier = Modifier.testTag("confirm_restore_button")
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissRestorePreview,
+                    modifier = Modifier.testTag("cancel_restore_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
 import com.example.di.AppContainer
+import com.example.domain.model.BackupParseResult
+import com.example.domain.model.RestorePreview
+import com.example.platform.backup.SmsBackupManager
 import com.example.platform.sms.DefaultSmsHelper
+import kotlinx.coroutines.launch
 import com.example.ui.components.EmptyStateView
 import com.example.ui.screens.archived.ArchivedConversationsScreen
 import com.example.ui.screens.chat.ChatScreen
@@ -122,8 +127,66 @@ fun SwiftSmsApp(
     )
     val inboxState by inboxViewModel.uiState.collectAsStateWithLifecycle()
 
+    val coroutineScope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf(SettingsTab.GENERAL) }
+    var backupRestoreBusy by remember { mutableStateOf(false) }
+    var backupRestoreMessage by remember { mutableStateOf<String?>(null) }
+    var backupRestoreIsError by remember { mutableStateOf(false) }
+    var pendingRestorePreview by remember { mutableStateOf<RestorePreview?>(null) }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            backupRestoreBusy = true
+            backupRestoreMessage = null
+            backupRestoreIsError = false
+            val result = SmsBackupManager.exportToUri(
+                context = context,
+                destinationUri = uri,
+                prefsRepository = appContainer.userPreferencesRepository
+            )
+            backupRestoreBusy = false
+            result.onSuccess { summary ->
+                val skippedNote = if (summary.skippedOversizedParts > 0) {
+                    " (${summary.skippedOversizedParts} large/unreadable attachment(s) skipped)"
+                } else {
+                    ""
+                }
+                backupRestoreIsError = false
+                backupRestoreMessage =
+                    "Backup saved: ${summary.smsCount} SMS, ${summary.mmsCount} MMS, ${summary.conversationMetaCount} chat setting(s).$skippedNote"
+            }.onFailure { error ->
+                backupRestoreIsError = true
+                backupRestoreMessage = error.localizedMessage ?: "Backup failed."
+            }
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            backupRestoreBusy = true
+            backupRestoreMessage = null
+            backupRestoreIsError = false
+            when (val parsed = SmsBackupManager.parseFromUri(context, uri)) {
+                is BackupParseResult.Error -> {
+                    backupRestoreBusy = false
+                    backupRestoreIsError = true
+                    backupRestoreMessage = parsed.message
+                }
+                is BackupParseResult.Success -> {
+                    val preview = SmsBackupManager.buildRestorePreview(context, parsed.bundle)
+                    backupRestoreBusy = false
+                    pendingRestorePreview = preview
+                }
+            }
+        }
+    }
 
     val coreSmsPermissions = remember {
         buildList {
@@ -895,7 +958,50 @@ fun SwiftSmsApp(
                         showSettingsSheet = false
                         singlePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                     },
-                    onDismiss = { showSettingsSheet = false }
+                    onCreateBackup = {
+                        backupRestoreMessage = null
+                        backupRestoreIsError = false
+                        createBackupLauncher.launch(SmsBackupManager.suggestedBackupFileName())
+                    },
+                    onPickRestoreBackup = {
+                        backupRestoreMessage = null
+                        backupRestoreIsError = false
+                        openBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                    },
+                    backupRestoreBusy = backupRestoreBusy,
+                    backupRestoreMessage = backupRestoreMessage,
+                    backupRestoreIsError = backupRestoreIsError,
+                    pendingRestorePreview = pendingRestorePreview,
+                    onConfirmRestore = {
+                        val preview = pendingRestorePreview ?: return@SettingsSheet
+                        pendingRestorePreview = null
+                        coroutineScope.launch {
+                            backupRestoreBusy = true
+                            backupRestoreMessage = null
+                            backupRestoreIsError = false
+                            val result = SmsBackupManager.restoreFromBundle(
+                                context = context,
+                                bundle = preview.bundle,
+                                prefsRepository = appContainer.userPreferencesRepository
+                            )
+                            backupRestoreBusy = false
+                            result.onSuccess { res ->
+                                val skippedTotal = res.skippedDuplicateSms + res.skippedDuplicateMms
+                                val warn = res.warningMessage?.let { " $it" }.orEmpty()
+                                backupRestoreIsError = res.failedCount > 0 && res.restoredSms == 0 && res.restoredMms == 0
+                                backupRestoreMessage =
+                                    "Restore complete: ${res.restoredSms} SMS and ${res.restoredMms} MMS added, $skippedTotal duplicate(s) skipped, ${res.restoredConversationPrefs} chat setting(s) merged.$warn"
+                            }.onFailure { error ->
+                                backupRestoreIsError = true
+                                backupRestoreMessage = error.localizedMessage ?: "Restore failed."
+                            }
+                        }
+                    },
+                    onDismissRestorePreview = { pendingRestorePreview = null },
+                    onDismiss = {
+                        pendingRestorePreview = null
+                        showSettingsSheet = false
+                    }
                 )
             }
         }

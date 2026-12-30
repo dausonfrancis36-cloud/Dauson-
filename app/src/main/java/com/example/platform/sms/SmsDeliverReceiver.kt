@@ -100,7 +100,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     SmsSyncBus.notifyChanged(delayMs = 0L)
                 }
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }
