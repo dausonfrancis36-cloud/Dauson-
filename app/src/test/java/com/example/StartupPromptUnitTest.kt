@@ -150,6 +150,77 @@ class StartupPromptUnitTest {
     }
 
     @Test
+    fun `reused repository with stale denied permissions refreshes before frame 0 and skips PermissionGateView`() {
+        val staleDenied = PermissionSnapshot(
+            hasReadSms = false,
+            hasSendSms = false,
+            hasReceiveSms = false,
+            hasReadContacts = false,
+            hasReadPhoneState = false,
+            isDefaultSmsApp = false,
+            hasPostNotifications = false
+        )
+        val liveGranted = PermissionSnapshot(
+            hasReadSms = true,
+            hasSendSms = true,
+            hasReceiveSms = true,
+            hasReadContacts = true,
+            hasReadPhoneState = true,
+            isDefaultSmsApp = true,
+            hasPostNotifications = true
+        )
+        val repo = FakeStartupSmsRepository(initialPermissions = staleDenied).apply {
+            nextPermissions = liveGranted
+        }
+
+        val viewModel = InboxViewModel(repo, UserPreferencesRepository(app))
+
+        assertTrue(viewModel.uiState.value.permissions.hasCoreSmsPermissions)
+        assertTrue(viewModel.uiState.value.permissions.isDefaultSmsApp)
+
+        composeTestRule.setContent {
+            SwiftSmsTheme(themeMode = ThemeMode.LIGHT, chatAppearance = ChatAppearancePreferences()) {
+                val state by viewModel.uiState.collectAsState()
+                InboxScreen(
+                    uiState = state,
+                    events = viewModel.events,
+                    selectedThreadId = null,
+                    onSearchQueryChanged = {},
+                    onFilterSelected = {},
+                    onConversationClick = {},
+                    onContactClick = {},
+                    onNewMessageClick = {},
+                    onToggleSelect = {},
+                    onSelectAllVisible = {},
+                    onClearSelection = {},
+                    onTogglePin = {},
+                    onBulkPin = { _, _ -> },
+                    onArchiveConversations = {},
+                    onMarkConversationsRead = {},
+                    onMarkConversationsUnread = {},
+                    onMuteConversations = { _, _ -> },
+                    onUnmuteConversations = {},
+                    onDeleteConversations = {},
+                    onOpenArchived = {},
+                    onDismissSyncError = {},
+                    onRequestPermissions = {},
+                    onOpenAppSettings = {},
+                    onRequestDefaultSms = {},
+                    onDismissDefaultSmsBanner = viewModel::dismissDefaultSmsBanner,
+                    onRequestNotifications = {},
+                    onDismissNotificationBanner = viewModel::dismissNotificationBanner,
+                    onOpenSettingsSheet = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("grant_permissions_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_app_settings_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("onboarding_default_sms_button").assertDoesNotExist()
+    }
+
+    @Test
     fun `default SMS banner appears only when genuinely not default, stays stable, and clears immediately on role grant`() = runBlocking {
         val prefs = UserPreferencesRepository(app)
         prefs.setDefaultSmsBannerDismissed(false)

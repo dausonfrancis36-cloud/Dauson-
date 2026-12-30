@@ -70,6 +70,11 @@ class InboxViewModel(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
+    init {
+        // Ensure a reused repository singleton does not seed initialValue with a stale snapshot
+        smsRepository.refreshPermissionSnapshot()
+    }
+
     val uiState: StateFlow<InboxUiState> = combine(
         smsRepository.conversations,
         smsRepository.contacts,
