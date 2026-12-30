@@ -179,6 +179,12 @@ class ChatViewModel(
         val sanitizedSelectedMsgKeys = rawSelectedMsgKeys.intersect(validMessageKeys)
         val sanitizedReplyTarget = rawReplyTarget?.let { target ->
             messages.firstOrNull { it.selectionKey == target.selectionKey }
+                ?: if (target.id <= 0L) {
+                    val targetFingerprint = PendingMessageFingerprint.fromMessage(target)
+                    messages.firstOrNull { targetFingerprint.matchesPersisted(it) }
+                } else {
+                    null
+                }
         }
 
         val contact = smsRepository.resolveContactForAddress(address)

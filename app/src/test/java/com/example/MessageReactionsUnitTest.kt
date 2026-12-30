@@ -301,6 +301,72 @@ class MessageReactionsUnitTest {
         job2.cancel()
     }
 
+    @Test
+    fun `reactions on identical pending messages migrate to separate persisted IDs without colliding`() = runBlocking {
+        val baseTime = 1_765_700_000_000L
+        val pendingFirst = SmsMessage(
+            id = -101L,
+            threadId = 90L,
+            address = "+255755999000",
+            body = "Ok",
+            timestamp = baseTime,
+            type = MessageType.OUTBOX,
+            protocol = MessageProtocol.SMS,
+            deliveryStatus = DeliveryStatus.SENDING,
+            localTag = "dup_1"
+        )
+        val pendingSecond = SmsMessage(
+            id = -102L,
+            threadId = 90L,
+            address = "+255755999000",
+            body = "Ok",
+            timestamp = baseTime + 1_000L,
+            type = MessageType.OUTBOX,
+            protocol = MessageProtocol.SMS,
+            deliveryStatus = DeliveryStatus.SENDING,
+            localTag = "dup_2"
+        )
+
+        val repo = FakeReactionsSmsRepository(listOf(pendingFirst, pendingSecond))
+        val prefs = UserPreferencesRepository(app)
+        val vm = ChatViewModel(
+            initialThreadId = 90L,
+            address = "+255755999000",
+            initialDraft = null,
+            smsRepository = repo,
+            preferencesRepository = prefs
+        )
+        val job = launch { vm.uiState.collect {} }
+
+        withTimeout(5_000L) { vm.uiState.first { it.messages.size == 2 } }
+        vm.toggleReaction(pendingFirst, MessageReactionType.LOVE)
+        vm.toggleReaction(pendingSecond, MessageReactionType.FIRE)
+
+        withTimeout(5_000L) {
+            vm.uiState.first {
+                it.reactionsByMessageKey["tag_dup_1"] == MessageReactionType.LOVE &&
+                    it.reactionsByMessageKey["tag_dup_2"] == MessageReactionType.FIRE
+            }
+        }
+
+        val persistedFirst = pendingFirst.copy(id = 701L, localTag = null, type = MessageType.SENT, deliveryStatus = DeliveryStatus.SENT)
+        val persistedSecond = pendingSecond.copy(id = 702L, localTag = null, type = MessageType.SENT, deliveryStatus = DeliveryStatus.SENT)
+        repo.replaceMessages(listOf(persistedFirst, persistedSecond))
+
+        val migrated = withTimeout(5_000L) {
+            vm.uiState.first {
+                it.reactionsByMessageKey.containsKey("SMS_701") &&
+                    it.reactionsByMessageKey.containsKey("SMS_702")
+            }
+        }
+        assertEquals(2, migrated.reactionsByMessageKey.size)
+        assertEquals(MessageReactionType.LOVE, migrated.reactionsByMessageKey["SMS_701"])
+        assertEquals(MessageReactionType.FIRE, migrated.reactionsByMessageKey["SMS_702"])
+        assertNull(migrated.reactionsByMessageKey["tag_dup_1"])
+        assertNull(migrated.reactionsByMessageKey["tag_dup_2"])
+        job.cancel()
+    }
+
     private class FakeReactionsSmsRepository(
         initialMessages: List<SmsMessage>
     ) : SmsRepository {

@@ -463,7 +463,9 @@ class UserPreferencesRepository(private val context: Context) {
                     val iterator = pending.iterator()
                     while (iterator.hasNext()) {
                         val entry = iterator.next()
-                        val matched = persisted.firstOrNull { entry.fingerprint.matchesPersisted(it) } ?: continue
+                        val matched = persisted.firstOrNull {
+                            it.selectionKey !in reactions && entry.fingerprint.matchesPersisted(it)
+                        } ?: continue
                         val stableKey = matched.selectionKey
                         val reactionToMove = reactions.remove(entry.tempKey) ?: entry.reaction
                         reactions.putIfAbsent(stableKey, reactionToMove)
@@ -476,14 +478,12 @@ class UserPreferencesRepository(private val context: Context) {
                 }
             }
 
-            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON]).toMutableList()
+            val pendingReplies = decodePendingRepliesList(prefs[Keys.PENDING_MESSAGE_REPLIES_JSON])
             if (pendingReplies.isNotEmpty()) {
                 val replies = decodeRepliesMap(prefs[Keys.MESSAGE_REPLIES_JSON]).toMutableMap()
+                val remainingPending = mutableListOf<PendingReplyEntry>()
                 var changed = false
-                val iterator = pendingReplies.iterator()
-                while (iterator.hasNext()) {
-                    val entry = iterator.next()
-
+                for (entry in pendingReplies) {
                     // Resolve original target key if it transitioned from tag_... to persisted ID
                     val upgradedTargetKey = entry.targetFingerprint?.let { tfp ->
                         persisted.firstOrNull { tfp.matchesPersisted(it) }?.selectionKey
@@ -495,45 +495,82 @@ class UserPreferencesRepository(private val context: Context) {
                     } else {
                         entry.replyReference
                     }
+                    val hasUnresolvedTarget = entry.targetFingerprint != null && upgradedTargetKey == null
+
+                    val existingTempKey = entry.tempKey
+                    val isAlreadyPersisted = existingTempKey != null && !existingTempKey.startsWith("tag_")
+                    if (isAlreadyPersisted) {
+                        if (existingTempKey !in replies) {
+                            changed = true
+                            continue
+                        }
+                        if (effectiveReplyRef != entry.replyReference) {
+                            replies[existingTempKey] = effectiveReplyRef
+                            changed = true
+                        }
+                        if (hasUnresolvedTarget) {
+                            remainingPending.add(entry.copy(replyReference = effectiveReplyRef))
+                        } else {
+                            changed = true
+                        }
+                        continue
+                    }
 
                     val persistedMatch = persisted.firstOrNull {
-                        it.type.isOutgoing && entry.fingerprint.matchesMessage(it, requirePersisted = true)
+                        it.selectionKey !in replies &&
+                            it.type.isOutgoing &&
+                            entry.fingerprint.matchesMessage(it, requirePersisted = true)
                     }
                     if (persistedMatch != null) {
                         val stableKey = persistedMatch.selectionKey
-                        entry.tempKey?.let { replies.remove(it) }
+                        existingTempKey?.let { replies.remove(it) }
                         replies[stableKey] = effectiveReplyRef
-                        iterator.remove()
+                        if (hasUnresolvedTarget) {
+                            remainingPending.add(
+                                entry.copy(
+                                    tempKey = stableKey,
+                                    replyReference = effectiveReplyRef
+                                )
+                            )
+                        }
                         changed = true
-                    } else if (entry.tempKey == null) {
+                    } else if (existingTempKey == null) {
                         val pendingMatch = outgoingCandidates.firstOrNull {
                             it.id <= 0L &&
                                 !it.localTag.isNullOrBlank() &&
+                                it.selectionKey !in replies &&
                                 entry.fingerprint.matchesMessage(it, requirePersisted = false)
                         }
                         if (pendingMatch != null) {
                             val tempKey = pendingMatch.selectionKey
                             replies[tempKey] = effectiveReplyRef
-                            val idx = pendingReplies.indexOf(entry)
-                            if (idx >= 0) {
-                                pendingReplies[idx] = entry.copy(
+                            remainingPending.add(
+                                entry.copy(
                                     tempKey = tempKey,
                                     replyReference = effectiveReplyRef
                                 )
-                            }
+                            )
                             changed = true
+                        } else {
+                            remainingPending.add(
+                                if (effectiveReplyRef != entry.replyReference) {
+                                    changed = true
+                                    entry.copy(replyReference = effectiveReplyRef)
+                                } else {
+                                    entry
+                                }
+                            )
                         }
                     } else if (effectiveReplyRef != entry.replyReference) {
-                        replies[entry.tempKey] = effectiveReplyRef
-                        val idx = pendingReplies.indexOf(entry)
-                        if (idx >= 0) {
-                            pendingReplies[idx] = entry.copy(replyReference = effectiveReplyRef)
-                        }
+                        replies[existingTempKey] = effectiveReplyRef
+                        remainingPending.add(entry.copy(replyReference = effectiveReplyRef))
                         changed = true
+                    } else {
+                        remainingPending.add(entry)
                     }
                 }
                 if (changed) {
-                    writeRepliesState(prefs, replies, pendingReplies)
+                    writeRepliesState(prefs, replies, remainingPending)
                 }
             }
         }

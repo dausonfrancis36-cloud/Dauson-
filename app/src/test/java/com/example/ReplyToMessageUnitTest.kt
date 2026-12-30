@@ -322,6 +322,80 @@ class ReplyToMessageUnitTest {
         job2.cancel()
     }
 
+    @Test
+    fun `reply upgrades target link when reply persists before pending target and preserves active target across persistence`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val pendingTarget = SmsMessage(
+            id = -500L,
+            threadId = 72L,
+            address = "+255755333444",
+            body = "Meet at noon?",
+            timestamp = now,
+            type = MessageType.OUTBOX,
+            protocol = MessageProtocol.SMS,
+            deliveryStatus = DeliveryStatus.SENDING,
+            localTag = "target_pending_1"
+        )
+        val repo = FakeReplySmsRepository(
+            initialMessages = listOf(pendingTarget),
+            contact = null,
+            emitAsPendingFirst = false
+        )
+        val prefs = UserPreferencesRepository(app)
+        val vm = ChatViewModel(
+            initialThreadId = 72L,
+            address = "+255755333444",
+            initialDraft = null,
+            smsRepository = repo,
+            preferencesRepository = prefs
+        )
+        val job = launch(testDispatcher) { vm.uiState.collect {} }
+
+        withTimeout(5_000L) { vm.uiState.first { it.messages.size == 1 } }
+        vm.startReplyToMessage(pendingTarget)
+        withTimeout(5_000L) { vm.uiState.first { it.replyTarget?.selectionKey == "tag_target_pending_1" } }
+
+        // Reply is sent and immediately persisted (SMS_1) while pendingTarget is still tag_target_pending_1
+        vm.onInputTextChanged("Yes, see you there")
+        vm.sendMessage()
+
+        val replyPersistedFirst = withTimeout(5_000L) {
+            vm.uiState.first { it.messages.size == 2 && it.replyReferencesByMessageKey.containsKey("SMS_1") }
+        }
+        assertEquals("tag_target_pending_1", replyPersistedFirst.replyReferencesByMessageKey["SMS_1"]?.replyToKey)
+
+        // Now target persists as SMS_99 — replyToKey MUST still upgrade from tag_target_pending_1 to SMS_99
+        repo.promoteLastPendingToPersisted(newId = 99L)
+        val upgraded = withTimeout(5_000L) {
+            vm.uiState.first { it.replyReferencesByMessageKey["SMS_1"]?.replyToKey == "SMS_99" }
+        }
+        assertEquals("SMS_99", upgraded.replyReferencesByMessageKey["SMS_1"]?.replyToKey)
+
+        // Verify replyTarget also stays attached if a pending message persists before the user taps Send
+        val secondPendingTarget = SmsMessage(
+            id = -600L,
+            threadId = 72L,
+            address = "+255755333444",
+            body = "Bringing notes",
+            timestamp = now + 2_000L,
+            type = MessageType.OUTBOX,
+            protocol = MessageProtocol.SMS,
+            deliveryStatus = DeliveryStatus.SENDING,
+            localTag = "target_pending_2"
+        )
+        repo.replaceMessages(upgraded.messages + secondPendingTarget)
+        withTimeout(5_000L) { vm.uiState.first { it.messages.any { m -> m.selectionKey == "tag_target_pending_2" } } }
+        vm.startReplyToMessage(secondPendingTarget)
+        withTimeout(5_000L) { vm.uiState.first { it.replyTarget?.selectionKey == "tag_target_pending_2" } }
+
+        repo.promoteLastPendingToPersisted(newId = 100L)
+        val keptTarget = withTimeout(5_000L) {
+            vm.uiState.first { it.replyTarget?.selectionKey == "SMS_100" }
+        }
+        assertEquals("SMS_100", keptTarget.replyTarget?.selectionKey)
+        job.cancel()
+    }
+
     private class FakeReplySmsRepository(
         initialMessages: List<SmsMessage>,
         private val contact: ContactInfo?,
@@ -346,7 +420,7 @@ class ReplyToMessageUnitTest {
         override val lastSyncError = MutableStateFlow<String?>(null)
 
         val dispatchedSmsBodies = mutableListOf<String>()
-        private var nextId = (initialMessages.maxOfOrNull { it.id } ?: 0L) + 1L
+        private var nextId = (initialMessages.maxOfOrNull { it.id } ?: 0L).coerceAtLeast(0L) + 1L
 
         override fun observeMessages(threadId: Long, address: String): Flow<List<SmsMessage>> =
             _messages.map { list ->
@@ -434,6 +508,10 @@ class ReplyToMessageUnitTest {
             }
             _messages.value = _messages.value + msg
             return Result.success(Unit)
+        }
+
+        fun replaceMessages(next: List<SmsMessage>) {
+            _messages.value = next
         }
 
         fun promoteLastPendingToPersisted(newId: Long) {
