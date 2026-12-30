@@ -614,6 +614,72 @@ class ContactRecognitionUnitTest {
         composeTestRule.onNodeWithText("Unknown Number").assertIsDisplayed()
     }
 
+    @Test
+    fun `resolves multi-row PhoneLookup, alt display name, stale NORMALIZED_NUMBER, dial suffixes, and international E164 lookup`() = runBlocking {
+        // Dial extension/pause suffixes and parenthesized + must normalize cleanly without affecting sender IDs
+        assertEquals("255712345678", ContactsDataSource.normalizePhoneKey("+255712345678;ext=101"))
+        assertEquals("255712345678", ContactsDataSource.normalizePhoneKey("0712345678,123"))
+        assertEquals("255712345678", ContactsDataSource.normalizePhoneKey("(+255) 712 345 678"))
+        assertEquals("447700900123", ContactsDataSource.normalizePhoneKey("00447700900123"))
+        assertTrue(ContactsDataSource.buildLookupCandidates("00447700900123").contains("+447700900123"))
+        assertFalse(ContactsDataSource.numbersMatch("+255712345678", "+254712345678"))
+
+        val provider = FakeContactsProvider(
+            phoneRows = listOf(
+                // DISPLAY_NAME_PRIMARY is raw phone string; real name is only in DISPLAY_NAME_ALTERNATIVE
+                FakePhoneRow(
+                    contactId = 31L,
+                    displayName = "+255712345678",
+                    number = "+255712345678",
+                    normalizedNumber = "+255712345678",
+                    type = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
+                    photoUri = null,
+                    altDisplayName = "Halima Mushi"
+                ),
+                // Stale/wrong NORMALIZED_NUMBER must NOT override explicit +255 NUMBER
+                FakePhoneRow(
+                    contactId = 32L,
+                    displayName = "Omari Juma",
+                    number = "+255754333444",
+                    normalizedNumber = "+1255754333444",
+                    type = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
+                    photoUri = null
+                )
+            ),
+            multiPhoneLookupMap = mapOf(
+                // Row 0 is unnamed/raw number; Row 1 is real saved contact; Row 2 has photo
+                "0788111222" to listOf(
+                    FakeLookupRow(41L, "+255788111222", "+255788111222", null),
+                    FakeLookupRow(42L, "Zuhura Ally", "+255788111222", null),
+                    FakeLookupRow(42L, "Zuhura Ally", "+255788111222", "content://contacts/photo/42")
+                ),
+                // Non-TZ international contact saved in +E.164 matched from 00... dial format
+                "+447700900123" to listOf(
+                    FakeLookupRow(43L, "UK Office", "+447700900123", null)
+                )
+            )
+        )
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, provider)
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+
+        val ds = ContactsDataSource(app)
+        val loaded = ds.loadAllContacts()
+        assertEquals("Halima Mushi", loaded.first { it.id == 31L }.displayName)
+        assertEquals("255754333444", loaded.first { it.id == 32L }.normalizedNumber)
+
+        val fromMultiRow = ds.lookupContactByPhoneLookup("+255788111222")
+        assertNotNull(fromMultiRow)
+        assertEquals("Zuhura Ally", fromMultiRow?.displayName)
+        assertEquals("content://contacts/photo/42", fromMultiRow?.photoUri)
+
+        val fromIntl = ds.lookupContactByPhoneLookup("00447700900123")
+        assertNotNull(fromIntl)
+        assertEquals("UK Office", fromIntl?.displayName)
+
+        // Unsaved number must still return null
+        assertEquals(null, ds.lookupContactByPhoneLookup("+255799000999"))
+    }
+
     private class FakeContactTestRepository(
         initialContacts: List<ContactInfo>,
         initialMessages: List<SmsMessage>
@@ -694,7 +760,8 @@ class ContactRecognitionUnitTest {
         val number: String,
         val normalizedNumber: String?,
         val type: Int,
-        val photoUri: String?
+        val photoUri: String?,
+        val altDisplayName: String? = null
     )
 
     private data class FakeLookupRow(
@@ -706,7 +773,8 @@ class ContactRecognitionUnitTest {
 
     private class FakeContactsProvider(
         var phoneRows: List<FakePhoneRow> = emptyList(),
-        var phoneLookupMap: Map<String, FakeLookupRow> = emptyMap()
+        var phoneLookupMap: Map<String, FakeLookupRow> = emptyMap(),
+        var multiPhoneLookupMap: Map<String, List<FakeLookupRow>> = emptyMap()
     ) : ContentProvider() {
         override fun onCreate() = true
 
@@ -729,6 +797,9 @@ class ContactRecognitionUnitTest {
                         ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI
                     )
                 )
+                multiPhoneLookupMap[filterSegment]?.forEach { hit ->
+                    cursor.addRow(arrayOf<Any?>(hit.contactId, hit.contactId, hit.displayName, hit.number, hit.photoUri))
+                }
                 phoneLookupMap[filterSegment]?.let { hit ->
                     cursor.addRow(arrayOf<Any?>(hit.contactId, hit.contactId, hit.displayName, hit.number, hit.photoUri))
                 }
@@ -739,6 +810,7 @@ class ContactRecognitionUnitTest {
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_ALTERNATIVE,
                     ContactsContract.CommonDataKinds.Phone.NUMBER,
                     ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
                     ContactsContract.CommonDataKinds.Phone.TYPE,
@@ -753,6 +825,7 @@ class ContactRecognitionUnitTest {
                     arrayOf<Any?>(
                         row.contactId,
                         row.displayName,
+                        row.altDisplayName,
                         row.number,
                         row.normalizedNumber,
                         row.type,
