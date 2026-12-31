@@ -26,7 +26,7 @@ android {
       ?.takeIf { it.isNotBlank() }
       ?: System.getenv("UPDATE_GITHUB_REPO")?.takeIf { it.isNotBlank() }
       ?: envUpdateRepo?.takeIf { it.isNotBlank() }
-      ?: ""
+      ?: "dausonfrancis36-cloud/Dauson-"
     buildConfigField(
       "String",
       "UPDATE_GITHUB_REPO",

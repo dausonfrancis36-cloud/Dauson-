@@ -114,6 +114,34 @@ class InAppUpdateUnitTest {
     }
 
     @Test
+    fun `official GitHub repository is configured and filters drafts prereleases and older or equal tags`() {
+        assertEquals("dausonfrancis36-cloud/Dauson-", BuildConfig.UPDATE_GITHUB_REPO)
+        assertTrue(UpdateVersionComparator.isValidRepoSlug(BuildConfig.UPDATE_GITHUB_REPO))
+        assertEquals(
+            "https://api.github.com/repos/dausonfrancis36-cloud/Dauson-/releases/latest",
+            UpdateVersionComparator.buildLatestReleaseApiUrl(BuildConfig.UPDATE_GITHUB_REPO)
+        )
+
+        val defaultManager = AppUpdateManager(
+            context = app,
+            isOnlineChecker = { false },
+            updateStore = store
+        )
+        assertTrue(defaultManager.isRepositoryConfigured)
+        assertEquals("dausonfrancis36-cloud/Dauson-", defaultManager.configuredRepository)
+
+        val draftJson = """{"tag_name":"v2.0.0","draft":true,"prerelease":false,"assets":[]}"""
+        val prereleaseJson = """{"tag_name":"v2.0.0","draft":false,"prerelease":true,"assets":[]}"""
+        val equalJson = """{"tag_name":"v1.0","draft":false,"prerelease":false,"assets":[]}"""
+        val olderJson = """{"tag_name":"v0.9.0","draft":false,"prerelease":false,"assets":[]}"""
+
+        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(draftJson, "1.0") is UpdateCheckResult.UpToDate)
+        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(prereleaseJson, "1.0") is UpdateCheckResult.UpToDate)
+        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(equalJson, "1.0") is UpdateCheckResult.UpToDate)
+        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(olderJson, "1.0") is UpdateCheckResult.UpToDate)
+    }
+
+    @Test
     fun `scenario 1 - online and newer release exists saves locally and shows indicator`() = runBlocking {
         val release = sampleRelease()
         val manager = AppUpdateManager(
