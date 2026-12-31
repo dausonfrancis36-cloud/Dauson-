@@ -2,6 +2,8 @@ package com.example.platform.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -31,10 +33,18 @@ class AppUpdateManager(
     private val repositorySlugProvider: () -> String = { BuildConfig.UPDATE_GITHUB_REPO },
     private val installedVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
     private val canInstallChecker: (Context) -> Boolean = ::defaultCanRequestPackageInstalls,
-    private val apkVerifierFn: (Context, File, String?) -> ApkVerificationResult = ApkVerifier::verifyDownloadedApk
+    private val isOnlineChecker: (Context) -> Boolean = ::defaultIsOnline,
+    private val updateStore: AppUpdateStore = AppUpdateStore(context),
+    private val apkVerifierFn: (Context, File, String?) -> ApkVerificationResult = ApkVerifier::verifyDownloadedApk,
+    private val releaseFetcherFn: ((apiUrl: String, installedVersion: String) -> UpdateCheckResult)? = null,
+    private val downloaderFn: (suspend (AppUpdateRelease, File, File, (Long, Long) -> Unit) -> Result<File>)? = null
 ) {
 
-    private val _status = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
+    private val _status = MutableStateFlow<UpdateStatus>(
+        updateStore.loadPendingRelease(installedVersionProvider())?.let { cached ->
+            UpdateStatus.UpdateAvailable(cached, isOfflineCached = true)
+        } ?: UpdateStatus.Idle
+    )
     val status: StateFlow<UpdateStatus> = _status.asStateFlow()
 
     private var activeDownloadJob: Job? = null
@@ -50,8 +60,15 @@ class AppUpdateManager(
         get() = UpdateVersionComparator.isValidRepoSlug(configuredRepository)
 
     suspend fun checkForUpdates(force: Boolean = false): UpdateCheckResult {
+        val installed = installedVersionName
+        val cachedRelease = updateStore.loadPendingRelease(installed)
+
         val repo = configuredRepository
         if (!UpdateVersionComparator.isValidRepoSlug(repo)) {
+            if (cachedRelease != null) {
+                _status.value = UpdateStatus.UpdateAvailable(cachedRelease, isOfflineCached = true)
+                return UpdateCheckResult.Available(cachedRelease)
+            }
             _status.value = UpdateStatus.NotConfigured
             return UpdateCheckResult.NotConfigured
         }
@@ -63,7 +80,21 @@ class AppUpdateManager(
                 current is UpdateStatus.PermissionRequired)
         ) {
             return current.activeRelease?.let { UpdateCheckResult.Available(it) }
-                ?: UpdateCheckResult.UpToDate(installedVersionName, null)
+                ?: UpdateCheckResult.UpToDate(installed, null)
+        }
+
+        // Offline handling: preserve any previously detected update without showing errors,
+        // and never show a false update notification if nothing was detected before.
+        if (!isOnlineChecker(context)) {
+            return if (cachedRelease != null) {
+                _status.value = UpdateStatus.UpdateAvailable(cachedRelease, isOfflineCached = true)
+                UpdateCheckResult.Available(cachedRelease)
+            } else {
+                if (current !is UpdateStatus.UpToDate) {
+                    _status.value = UpdateStatus.Idle
+                }
+                UpdateCheckResult.Error("Offline. Connect to the internet to check for updates.")
+            }
         }
 
         val now = System.currentTimeMillis()
@@ -71,7 +102,8 @@ class AppUpdateManager(
             return when (current) {
                 is UpdateStatus.UpdateAvailable -> UpdateCheckResult.Available(current.release)
                 is UpdateStatus.UpToDate -> UpdateCheckResult.UpToDate(current.installedVersion, null)
-                else -> UpdateCheckResult.UpToDate(installedVersionName, null)
+                else -> cachedRelease?.let { UpdateCheckResult.Available(it) }
+                    ?: UpdateCheckResult.UpToDate(installed, null)
             }
         }
 
@@ -81,17 +113,39 @@ class AppUpdateManager(
                 return UpdateCheckResult.NotConfigured
             }
 
-        _status.value = UpdateStatus.Checking
-        val result = withContext(Dispatchers.IO) {
-            fetchLatestRelease(apiUrl, installedVersionName)
+        // Avoid flickering away a known update indicator while refreshing in the background
+        if (cachedRelease == null) {
+            _status.value = UpdateStatus.Checking
         }
-        lastCheckedAtMillis = System.currentTimeMillis()
+
+        val result = withContext(Dispatchers.IO) {
+            releaseFetcherFn?.invoke(apiUrl, installed) ?: fetchLatestRelease(apiUrl, installed)
+        }
 
         when (result) {
-            is UpdateCheckResult.NotConfigured -> _status.value = UpdateStatus.NotConfigured
-            is UpdateCheckResult.UpToDate -> _status.value = UpdateStatus.UpToDate(result.installedVersion)
-            is UpdateCheckResult.Available -> _status.value = UpdateStatus.UpdateAvailable(result.release)
-            is UpdateCheckResult.Error -> _status.value = UpdateStatus.Error(result.message)
+            is UpdateCheckResult.NotConfigured -> {
+                if (cachedRelease == null) {
+                    _status.value = UpdateStatus.NotConfigured
+                }
+            }
+            is UpdateCheckResult.UpToDate -> {
+                lastCheckedAtMillis = System.currentTimeMillis()
+                updateStore.clearPendingRelease()
+                _status.value = UpdateStatus.UpToDate(result.installedVersion)
+            }
+            is UpdateCheckResult.Available -> {
+                lastCheckedAtMillis = System.currentTimeMillis()
+                updateStore.savePendingRelease(result.release)
+                _status.value = UpdateStatus.UpdateAvailable(result.release, isOfflineCached = false)
+            }
+            is UpdateCheckResult.Error -> {
+                // Keep previously detected update visible on transient network failures
+                if (cachedRelease != null) {
+                    _status.value = UpdateStatus.UpdateAvailable(cachedRelease, isOfflineCached = true)
+                } else {
+                    _status.value = UpdateStatus.Error(result.message)
+                }
+            }
         }
         return result
     }
@@ -100,6 +154,14 @@ class AppUpdateManager(
         if (!UpdateVersionComparator.isAllowedGitHubDownloadUrl(release.apkDownloadUrl)) {
             _status.value = UpdateStatus.Error(
                 message = "Update download blocked: URL is not an official HTTPS GitHub release host.",
+                release = release
+            )
+            return
+        }
+
+        if (!isOnlineChecker(context)) {
+            _status.value = UpdateStatus.Error(
+                message = "Internet connection is required to download this update. Connect and tap Retry.",
                 release = release
             )
             return
@@ -121,19 +183,24 @@ class AppUpdateManager(
         )
 
         val downloadResult = withContext(Dispatchers.IO) {
-            downloadFileFromGitHub(
-                urlString = release.apkDownloadUrl,
-                expectedSizeBytes = release.apkSizeBytes,
-                partFile = partFile,
-                finalFile = finalApk,
-                onProgress = { downloaded, total ->
-                    _status.value = UpdateStatus.Downloading(
-                        release = release,
-                        bytesDownloaded = downloaded,
-                        totalBytes = total
-                    )
-                }
-            )
+            val progressCallback: (Long, Long) -> Unit = { downloaded, total ->
+                _status.value = UpdateStatus.Downloading(
+                    release = release,
+                    bytesDownloaded = downloaded,
+                    totalBytes = total
+                )
+            }
+            if (downloaderFn != null) {
+                downloaderFn.invoke(release, partFile, finalApk, progressCallback)
+            } else {
+                downloadFileFromGitHub(
+                    urlString = release.apkDownloadUrl,
+                    expectedSizeBytes = release.apkSizeBytes,
+                    partFile = partFile,
+                    finalFile = finalApk,
+                    onProgress = progressCallback
+                )
+            }
         }
 
         if (downloadResult.isFailure) {
@@ -442,6 +509,15 @@ class AppUpdateManager(
             } else {
                 true
             }
+        }
+
+        private fun defaultIsOnline(context: Context): Boolean {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }
     }
 }

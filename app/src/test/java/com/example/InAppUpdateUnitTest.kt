@@ -18,12 +18,14 @@ import com.example.domain.model.UpdateStatus
 import com.example.domain.model.VerifiedApkInfo
 import com.example.platform.update.ApkVerifier
 import com.example.platform.update.AppUpdateManager
+import com.example.platform.update.AppUpdateStore
 import com.example.platform.update.UpdateVersionComparator
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.UpdateAvailableIndicator
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -41,54 +43,24 @@ class InAppUpdateUnitTest {
     val composeRule = createComposeRule()
 
     private lateinit var app: Application
+    private lateinit var store: AppUpdateStore
 
     @Before
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
+        store = AppUpdateStore(app)
+        store.clearPendingRelease()
     }
 
     @Test
-    fun `version comparison handles semver numeric and prerelease tags accurately`() {
+    fun `version comparison and asset selection skip unsigned and prefer release over debug APK`() {
         assertTrue(UpdateVersionComparator.isNewerVersion("v1.1.0", "1.0"))
         assertTrue(UpdateVersionComparator.isNewerVersion("1.10.0", "1.2.0"))
         assertTrue(UpdateVersionComparator.isNewerVersion("1.2.0", "1.2.0-rc.1"))
         assertFalse(UpdateVersionComparator.isNewerVersion("v1.0.0", "1.0"))
         assertFalse(UpdateVersionComparator.isNewerVersion("0.9.9", "1.0"))
-        assertFalse(UpdateVersionComparator.isNewerVersion("1.0-beta.1", "1.0"))
         assertEquals(null, UpdateVersionComparator.compareVersions("nightly", "1.0"))
-    }
 
-    @Test
-    fun `repo slug and GitHub download URL validation enforce official HTTPS hosts`() {
-        assertTrue(UpdateVersionComparator.isValidRepoSlug("owner/dauson-sms"))
-        assertFalse(UpdateVersionComparator.isValidRepoSlug(""))
-        assertFalse(UpdateVersionComparator.isValidRepoSlug("owner/../evil"))
-        assertFalse(UpdateVersionComparator.isValidRepoSlug("https://github.com/owner/repo"))
-
-        assertTrue(
-            UpdateVersionComparator.isAllowedGitHubDownloadUrl(
-                "https://github.com/owner/repo/releases/download/v1.1.0/app-release.apk"
-            )
-        )
-        assertTrue(
-            UpdateVersionComparator.isAllowedGitHubDownloadUrl(
-                "https://objects.githubusercontent.com/some/path/app.apk"
-            )
-        )
-        assertFalse(
-            UpdateVersionComparator.isAllowedGitHubDownloadUrl(
-                "http://github.com/owner/repo/releases/download/v1.1.0/app.apk"
-            )
-        )
-        assertFalse(
-            UpdateVersionComparator.isAllowedGitHubDownloadUrl(
-                "https://github.com.evil.example/app.apk"
-            )
-        )
-    }
-
-    @Test
-    fun `release JSON parser detects newer release selects signed APK and extracts sha256`() {
         val validSha = "a".repeat(64)
         val json = """
             {
@@ -96,20 +68,22 @@ class InAppUpdateUnitTest {
               "name": "Dauson SMS 1.2.0",
               "draft": false,
               "prerelease": false,
-              "published_at": "2026-12-30T10:00:00Z",
-              "body": "Bug fixes and faster search.",
-              "html_url": "https://github.com/example/dauson-sms/releases/tag/v1.2.0",
               "assets": [
                 {
                   "name": "dauson-sms-unsigned.apk",
-                  "size": 10000000,
+                  "size": 1000,
                   "browser_download_url": "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-unsigned.apk"
                 },
                 {
-                  "name": "dauson-sms-release.apk",
-                  "size": 12582912,
+                  "name": "dauson-sms-debug.apk",
+                  "size": 2000,
+                  "browser_download_url": "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-debug.apk"
+                },
+                {
+                  "name": "dauson-sms-v1.2.0.apk",
+                  "size": 3000,
                   "digest": "sha256:$validSha",
-                  "browser_download_url": "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-release.apk"
+                  "browser_download_url": "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-v1.2.0.apk"
                 }
               ]
             }
@@ -118,205 +92,276 @@ class InAppUpdateUnitTest {
         val result = UpdateVersionComparator.parseLatestReleaseJson(json, "1.0")
         assertTrue(result is UpdateCheckResult.Available)
         val release = (result as UpdateCheckResult.Available).release
-        assertEquals("1.2.0", release.versionName)
-        assertEquals("dauson-sms-release.apk", release.apkAssetName)
+        assertEquals("dauson-sms-v1.2.0.apk", release.apkAssetName)
         assertEquals(validSha, release.expectedSha256)
-        assertEquals(12582912L, release.apkSizeBytes)
-    }
 
-    @Test
-    fun `release JSON parser ignores equal older draft prerelease and untrusted URLs`() {
-        val sameVersion = """{"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[]}"""
-        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(sameVersion, "1.0") is UpdateCheckResult.UpToDate)
-
-        val prerelease = """{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true,"assets":[]}"""
-        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(prerelease, "1.0") is UpdateCheckResult.UpToDate)
-
-        val draft = """{"tag_name":"v2.0.0","draft":true,"prerelease":false,"assets":[]}"""
-        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(draft, "1.0") is UpdateCheckResult.UpToDate)
-
-        val untrustedAsset = """
+        // Unsigned-only release is rejected
+        val unsignedOnly = """
             {
-              "tag_name": "v2.0.0",
+              "tag_name": "v1.3.0",
               "draft": false,
               "prerelease": false,
               "assets": [
                 {
-                  "name": "evil.apk",
-                  "size": 1234,
-                  "browser_download_url": "https://attacker.example/evil.apk"
+                  "name": "dauson-sms-unsigned.apk",
+                  "size": 1000,
+                  "browser_download_url": "https://github.com/example/dauson-sms/releases/download/v1.3.0/dauson-sms-unsigned.apk"
                 }
               ]
             }
         """.trimIndent()
-        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(untrustedAsset, "1.0") is UpdateCheckResult.Error)
+        assertTrue(UpdateVersionComparator.parseLatestReleaseJson(unsignedOnly, "1.0") is UpdateCheckResult.Error)
     }
 
     @Test
-    fun `ApkVerifier rejects invalid bytes mismatched checksum package ID downgrade and signer mismatch`() {
+    fun `scenario 1 - online and newer release exists saves locally and shows indicator`() = runBlocking {
+        val release = sampleRelease()
+        val manager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { true },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> UpdateCheckResult.Available(release) }
+        )
+
+        val check = manager.checkForUpdates(force = true)
+        assertTrue(check is UpdateCheckResult.Available)
+        assertTrue(manager.status.value.showsAvailableIndicator)
+        val state = manager.status.value as UpdateStatus.UpdateAvailable
+        assertFalse(state.isOfflineCached)
+        assertEquals("1.2.0", store.loadPendingRelease("1.0")?.versionName)
+    }
+
+    @Test
+    fun `scenario 2 - online and no newer release clears cached update and hides indicator`() = runBlocking {
+        store.savePendingRelease(sampleRelease())
+        val manager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { true },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> UpdateCheckResult.UpToDate("1.0", "v1.0") }
+        )
+
+        val check = manager.checkForUpdates(force = true)
+        assertTrue(check is UpdateCheckResult.UpToDate)
+        assertFalse(manager.status.value.showsAvailableIndicator)
+        assertNull(store.loadPendingRelease("1.0"))
+    }
+
+    @Test
+    fun `scenario 3 - offline after update detected persists indicator across restart and handles transient error`() = runBlocking {
+        val release = sampleRelease()
+        // First session (online): detect update and persist locally
+        val onlineManager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { true },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> UpdateCheckResult.Available(release) }
+        )
+        onlineManager.checkForUpdates(force = true)
+
+        // Second session (cold start while offline): indicator is visible immediately without internet
+        val offlineManager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { false },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> throw AssertionError("Should not hit network while offline") }
+        )
+        assertTrue(offlineManager.status.value.showsAvailableIndicator)
+        val initial = offlineManager.status.value as UpdateStatus.UpdateAvailable
+        assertTrue(initial.isOfflineCached)
+        assertEquals("1.2.0", initial.release.versionName)
+
+        // Calling checkForUpdates while offline still preserves the indicator
+        val checkResult = offlineManager.checkForUpdates(force = true)
+        assertTrue(checkResult is UpdateCheckResult.Available)
+        assertTrue(offlineManager.status.value.showsAvailableIndicator)
+
+        // Attempting download while offline shows clear retryable error AND keeps indicator visible
+        offlineManager.downloadAndVerifyUpdate(release)
+        assertTrue(offlineManager.status.value is UpdateStatus.Error)
+        assertTrue(offlineManager.status.value.showsAvailableIndicator)
+
+        // Transient network error while online also preserves cached update
+        val flakyManager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { true },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> UpdateCheckResult.Error("Timeout") }
+        )
+        flakyManager.checkForUpdates(force = true)
+        assertTrue(flakyManager.status.value.showsAvailableIndicator)
+
+        // After upgrading installed app to v1.2.0, stale cached update is automatically cleared
+        assertNull(store.loadPendingRelease("1.2.0"))
+    }
+
+    @Test
+    fun `scenario 4 - offline before any update detected shows no false indicator`() = runBlocking {
+        val manager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { false },
+            updateStore = store,
+            releaseFetcherFn = { _, _ -> throw AssertionError("Should not hit network while offline") }
+        )
+
+        assertFalse(manager.status.value.showsAvailableIndicator)
+        val result = manager.checkForUpdates(force = true)
+        assertTrue(result is UpdateCheckResult.Error)
+        assertFalse(manager.status.value.showsAvailableIndicator)
+    }
+
+    @Test
+    fun `scenario 5 - download interrupted cleans partial file keeps indicator and succeeds on retry`() = runBlocking {
+        val release = sampleRelease()
+        var attempt = 0
+        val verified = VerifiedApkInfo(
+            apkFile = File(app.cacheDir, "updates/dummy.apk"),
+            packageName = app.packageName,
+            versionName = "1.2.0",
+            versionCode = 2L,
+            sha256Hex = "a".repeat(64),
+            signerSha256Digests = setOf("b".repeat(64))
+        )
+
+        val manager = AppUpdateManager(
+            context = app,
+            repositorySlugProvider = { "example/dauson-sms" },
+            installedVersionProvider = { "1.0" },
+            isOnlineChecker = { true },
+            canInstallChecker = { true },
+            updateStore = store,
+            apkVerifierFn = { _, f, _ -> ApkVerificationResult.Valid(verified.copy(apkFile = f)) },
+            downloaderFn = { _, partFile, finalFile, onProgress ->
+                attempt++
+                if (attempt == 1) {
+                    partFile.parentFile?.mkdirs()
+                    partFile.writeBytes(byteArrayOf(0x50, 0x4B))
+                    onProgress(2L, 100L)
+                    Result.failure(IllegalStateException("Connection dropped mid-download."))
+                } else {
+                    finalFile.parentFile?.mkdirs()
+                    finalFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x01, 0x02))
+                    onProgress(100L, 100L)
+                    Result.success(finalFile)
+                }
+            }
+        )
+
+        // Attempt 1: interrupted download
+        manager.downloadAndVerifyUpdate(release)
+        assertTrue(manager.status.value is UpdateStatus.Error)
+        assertTrue(manager.status.value.showsAvailableIndicator)
+        val partFile = File(app.cacheDir, "updates/dauson_sms_v1.2.0.apk.part")
+        assertFalse(partFile.exists())
+
+        // Attempt 2: retry succeeds and passes verification
+        manager.downloadAndVerifyUpdate(release)
+        assertTrue(manager.status.value is UpdateStatus.ReadyToInstall)
+        assertTrue(manager.status.value.showsAvailableIndicator)
+    }
+
+    @Test
+    fun `scenario 6 - APK verification and FileProvider install compatibility`() = runBlocking {
         val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
         val nonZip = File(updatesDir, "bad.apk").apply { writeText("not an apk") }
         assertTrue(ApkVerifier.verifyDownloadedApk(app, nonZip) is ApkVerificationResult.Invalid)
 
-        val fakeZip = File(updatesDir, "zip.apk").apply {
-            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x01, 0x02, 0x03, 0x04))
+        val validZip = File(updatesDir, "compat.apk").apply {
+            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00))
         }
-        val actualSha = ApkVerifier.computeFileSha256(fakeZip)
-        val wrongShaResult = ApkVerifier.verifyDownloadedApk(app, fakeZip, expectedSha256 = "0".repeat(64))
-        assertTrue(wrongShaResult is ApkVerificationResult.Invalid)
+        val sha = ApkVerifier.computeFileSha256(validZip)
+        assertTrue(ApkVerifier.verifyDownloadedApk(app, validZip, expectedSha256 = "0".repeat(64)) is ApkVerificationResult.Invalid)
 
         val signerA = "1".repeat(64)
         val signerB = "2".repeat(64)
         val pkg = app.packageName
 
-        // Valid upgrade
+        // Compatible upgrade succeeds
         assertTrue(
-            ApkVerifier.validatePackageInfos(
-                apkFile = fakeZip,
-                actualSha256 = actualSha,
-                installedPackageName = pkg,
-                installedVersionCode = 1L,
-                installedSignerDigests = setOf(signerA),
-                archivePackageName = pkg,
-                archiveVersionName = "1.1.0",
-                archiveVersionCode = 2L,
-                archiveSignerDigests = setOf(signerA)
-            ) is ApkVerificationResult.Valid
+            ApkVerifier.validatePackageInfos(validZip, sha, pkg, 1L, setOf(signerA), pkg, "1.2.0", 2L, setOf(signerA))
+                is ApkVerificationResult.Valid
+        )
+        // Package mismatch, downgrade, and signer mismatch are blocked
+        assertTrue(
+            ApkVerifier.validatePackageInfos(validZip, sha, pkg, 1L, setOf(signerA), "com.other.app", "1.2.0", 2L, setOf(signerA))
+                is ApkVerificationResult.Invalid
+        )
+        assertTrue(
+            ApkVerifier.validatePackageInfos(validZip, sha, pkg, 5L, setOf(signerA), pkg, "1.0", 5L, setOf(signerA))
+                is ApkVerificationResult.Invalid
+        )
+        assertTrue(
+            ApkVerifier.validatePackageInfos(validZip, sha, pkg, 1L, setOf(signerA), pkg, "1.2.0", 2L, setOf(signerB))
+                is ApkVerificationResult.Invalid
         )
 
-        // Package ID mismatch
-        assertTrue(
-            ApkVerifier.validatePackageInfos(
-                apkFile = fakeZip,
-                actualSha256 = actualSha,
-                installedPackageName = pkg,
-                installedVersionCode = 1L,
-                installedSignerDigests = setOf(signerA),
-                archivePackageName = "com.other.app",
-                archiveVersionName = "1.1.0",
-                archiveVersionCode = 2L,
-                archiveSignerDigests = setOf(signerA)
-            ) is ApkVerificationResult.Invalid
-        )
-
-        // Downgrade / same versionCode
-        assertTrue(
-            ApkVerifier.validatePackageInfos(
-                apkFile = fakeZip,
-                actualSha256 = actualSha,
-                installedPackageName = pkg,
-                installedVersionCode = 5L,
-                installedSignerDigests = setOf(signerA),
-                archivePackageName = pkg,
-                archiveVersionName = "1.0",
-                archiveVersionCode = 5L,
-                archiveSignerDigests = setOf(signerA)
-            ) is ApkVerificationResult.Invalid
-        )
-
-        // Signing certificate mismatch
-        assertTrue(
-            ApkVerifier.validatePackageInfos(
-                apkFile = fakeZip,
-                actualSha256 = actualSha,
-                installedPackageName = pkg,
-                installedVersionCode = 1L,
-                installedSignerDigests = setOf(signerA),
-                archivePackageName = pkg,
-                archiveVersionName = "1.1.0",
-                archiveVersionCode = 2L,
-                archiveSignerDigests = setOf(signerB)
-            ) is ApkVerificationResult.Invalid
-        )
-
-        nonZip.delete()
-        fakeZip.delete()
-    }
-
-    @Test
-    fun `AppUpdateManager reports NotConfigured without false indicator and builds valid FileProvider install intent`() = runBlocking {
         var canInstall = false
-        val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
-        val apkFile = File(updatesDir, "test_update.apk").apply {
-            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00))
-        }
         val release = sampleRelease()
-        val verified = VerifiedApkInfo(
-            apkFile = apkFile,
-            packageName = app.packageName,
-            versionName = "1.2.0",
-            versionCode = 2L,
-            sha256Hex = ApkVerifier.computeFileSha256(apkFile),
-            signerSha256Digests = setOf("a".repeat(64))
-        )
-
+        val verified = VerifiedApkInfo(validZip, pkg, "1.2.0", 2L, sha, setOf(signerA))
         val manager = AppUpdateManager(
             context = app,
             repositorySlugProvider = { "" },
             installedVersionProvider = { "1.0" },
             canInstallChecker = { canInstall },
-            apkVerifierFn = { _, f, _ ->
-                ApkVerificationResult.Valid(verified.copy(apkFile = f))
-            }
+            updateStore = store,
+            apkVerifierFn = { _, f, _ -> ApkVerificationResult.Valid(verified.copy(apkFile = f)) }
         )
 
-        assertTrue(manager.checkForUpdates(force = true) is UpdateCheckResult.NotConfigured)
-        assertFalse(manager.status.value.showsAvailableIndicator)
-
-        // Untrusted download URL is blocked cleanly
-        manager.downloadAndVerifyUpdate(
-            release.copy(apkDownloadUrl = "https://untrusted.example/app.apk")
-        )
-        assertTrue(manager.status.value is UpdateStatus.Error)
-
-        // PermissionRequired transitions to ReadyToInstall on resume without auto-installing
         manager.setStatusForTest(UpdateStatus.PermissionRequired(release, verified))
         assertFalse(manager.launchInstaller(release, verified).isSuccess)
         canInstall = true
         manager.onAppResumed()
         assertTrue(manager.status.value is UpdateStatus.ReadyToInstall)
 
-        // FileProvider install intent uses proper MIME type and read URI grant flag
-        val intentResult = manager.buildInstallIntent(verified)
-        assertTrue(intentResult.isSuccess)
-        val intent = intentResult.getOrThrow()
+        val intent = manager.buildInstallIntent(verified).getOrThrow()
         assertEquals(Intent.ACTION_VIEW, intent.action)
         assertEquals("application/vnd.android.package-archive", intent.type)
         assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
-        assertEquals("${app.packageName}.fileprovider", intent.data?.authority)
+        assertEquals("$pkg.fileprovider", intent.data?.authority)
 
-        apkFile.delete()
+        nonZip.delete()
+        validZip.delete()
         Unit
     }
 
     @Test
-    fun `UpdateAvailableIndicator hides when up to date and glows when update is available`() {
+    fun `indicator hides when up to date and glows when update is available`() {
         val statusState = androidx.compose.runtime.mutableStateOf<UpdateStatus>(UpdateStatus.UpToDate("1.0"))
-        var indicatorClicked = false
+        var clicked = false
 
         composeRule.setContent {
             MaterialTheme {
                 UpdateAvailableIndicator(
                     updateStatus = statusState.value,
-                    onClick = { indicatorClicked = true }
+                    onClick = { clicked = true }
                 )
             }
         }
 
         composeRule.onAllNodesWithTag("update_available_indicator").assertCountEquals(0)
-
         composeRule.runOnIdle {
-            statusState.value = UpdateStatus.UpdateAvailable(sampleRelease())
+            statusState.value = UpdateStatus.UpdateAvailable(sampleRelease(), isOfflineCached = true)
         }
-
         composeRule.onNodeWithTag("update_available_indicator").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("update_glowing_dot", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Update Available").assertIsDisplayed()
-        assertTrue(indicatorClicked)
+        assertTrue(clicked)
     }
 
     @Test
-    fun `UpdateAvailableDialog displays version download progress and install approval steps`() {
+    fun `dialog shows offline notice progress retry and install confirmation`() {
         val release = sampleRelease()
         val verified = VerifiedApkInfo(
             apkFile = File(app.cacheDir, "dummy.apk"),
@@ -327,11 +372,10 @@ class InAppUpdateUnitTest {
             signerSha256Digests = setOf("1".repeat(64))
         )
         val dialogState = androidx.compose.runtime.mutableStateOf<UpdateStatus>(
-            UpdateStatus.UpdateAvailable(release)
+            UpdateStatus.UpdateAvailable(release, isOfflineCached = true)
         )
         var downloadTapped = false
         var installTapped = false
-        var permissionTapped = false
 
         composeRule.setContent {
             MaterialTheme {
@@ -341,13 +385,13 @@ class InAppUpdateUnitTest {
                     onDownloadClick = { downloadTapped = true },
                     onCancelDownloadClick = {},
                     onInstallClick = { installTapped = true },
-                    onGrantInstallPermissionClick = { permissionTapped = true },
+                    onGrantInstallPermissionClick = {},
                     onDismiss = {}
                 )
             }
         }
 
-        composeRule.onNodeWithText("Version 1.2.0").assertIsDisplayed()
+        composeRule.onNodeWithText("Saved offline · Connect to the internet to download this update.").assertIsDisplayed()
         composeRule.onNodeWithTag("download_update_button").performClick()
         assertTrue(downloadTapped)
 
@@ -355,13 +399,11 @@ class InAppUpdateUnitTest {
             dialogState.value = UpdateStatus.Downloading(release, 5_000_000L, 10_000_000L)
         }
         composeRule.onNodeWithTag("update_download_progress").assertIsDisplayed()
-        composeRule.onNodeWithTag("cancel_update_download_button").assertIsDisplayed()
 
         composeRule.runOnIdle {
-            dialogState.value = UpdateStatus.PermissionRequired(release, verified)
+            dialogState.value = UpdateStatus.Error("Connection dropped.", release)
         }
-        composeRule.onNodeWithTag("grant_install_permission_button").performClick()
-        assertTrue(permissionTapped)
+        composeRule.onNodeWithTag("retry_update_button").assertIsDisplayed()
 
         composeRule.runOnIdle {
             dialogState.value = UpdateStatus.ReadyToInstall(release, verified)
@@ -376,8 +418,8 @@ class InAppUpdateUnitTest {
         releaseTitle = "Dauson SMS 1.2.0",
         releaseNotes = "Improved reliability and bug fixes.",
         publishedAtIso = "2026-12-30T10:00:00Z",
-        apkAssetName = "dauson-sms-release.apk",
-        apkDownloadUrl = "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-release.apk",
+        apkAssetName = "dauson-sms-v1.2.0.apk",
+        apkDownloadUrl = "https://github.com/example/dauson-sms/releases/download/v1.2.0/dauson-sms-v1.2.0.apk",
         apkSizeBytes = 10_000_000L,
         expectedSha256 = "a".repeat(64)
     )

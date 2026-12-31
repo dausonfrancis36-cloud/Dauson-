@@ -41,7 +41,10 @@ sealed class UpdateStatus {
     data object NotConfigured : UpdateStatus()
     data object Checking : UpdateStatus()
     data class UpToDate(val installedVersion: String) : UpdateStatus()
-    data class UpdateAvailable(val release: AppUpdateRelease) : UpdateStatus()
+    data class UpdateAvailable(
+        val release: AppUpdateRelease,
+        val isOfflineCached: Boolean = false
+    ) : UpdateStatus()
     data class Downloading(
         val release: AppUpdateRelease,
         val bytesDownloaded: Long,
@@ -92,6 +95,7 @@ sealed class UpdateStatus {
             is ReadyToInstall,
             is PermissionRequired,
             is Installing -> true
+            is Error -> release != null
             else -> false
         }
 }

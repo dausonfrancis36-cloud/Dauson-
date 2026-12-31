@@ -156,11 +156,11 @@ object UpdateVersionComparator {
                 null
             }
             val lower = name.lowercase(Locale.ROOT)
+            if (lower.contains("unsigned")) continue
             val score = when {
-                lower.contains("release") && !lower.contains("unsigned") -> 3
-                lower.contains("debug") -> 2
-                lower.contains("unsigned") -> 0
-                else -> 1
+                lower.contains("release") -> 3
+                lower.contains("debug") -> 1
+                else -> 2
             }
             val candidate = CandidateAsset(name, url, size, shaFromDigest, score)
             if (bestAsset == null || candidate.score > bestAsset.score) {

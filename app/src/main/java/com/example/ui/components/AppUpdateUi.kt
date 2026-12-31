@@ -318,6 +318,13 @@ fun UpdateAvailableDialog(
                         )
                     }
                     is UpdateStatus.UpdateAvailable -> {
+                        if (updateStatus.isOfflineCached) {
+                            Text(
+                                text = "Saved offline · Connect to the internet to download this update.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verifiedGreen
+                            )
+                        }
                         if (release.releaseNotes.isNotBlank()) {
                             Box(
                                 modifier = Modifier

@@ -255,6 +255,9 @@ fun SwiftSmsApp(
             if (event == Lifecycle.Event.ON_RESUME) {
                 inboxViewModel.onPermissionsUpdated()
                 appContainer.appUpdateManager.onAppResumed()
+                coroutineScope.launch {
+                    appContainer.appUpdateManager.checkForUpdates(force = false)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
