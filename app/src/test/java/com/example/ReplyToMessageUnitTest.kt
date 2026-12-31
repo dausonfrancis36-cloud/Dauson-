@@ -21,7 +21,6 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.cancel
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
@@ -43,6 +42,8 @@ import com.example.ui.screens.chat.ChatViewModel
 import com.example.ui.theme.SwiftSmsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +55,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -76,6 +78,18 @@ class ReplyToMessageUnitTest {
 
     private lateinit var app: Application
     private val testDispatcher = UnconfinedTestDispatcher()
+    private val activeViewModels = mutableListOf<ChatViewModel>()
+    private val activeJobs = mutableListOf<Job>()
+
+    private fun track(viewModel: ChatViewModel): ChatViewModel {
+        activeViewModels += viewModel
+        return viewModel
+    }
+
+    private fun track(job: Job): Job {
+        activeJobs += job
+        return job
+    }
 
     @Before
     fun setUp() {
@@ -85,7 +99,26 @@ class ReplyToMessageUnitTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
+        val jobsToCancel = buildList {
+            addAll(activeJobs)
+            activeViewModels.forEach { vm ->
+                vm.viewModelScope.coroutineContext[Job]?.let(::add)
+            }
+        }
+        activeJobs.clear()
+        activeViewModels.clear()
+
+        try {
+            if (jobsToCancel.isNotEmpty()) {
+                runBlocking {
+                    withTimeoutOrNull(3_000L) {
+                        jobsToCancel.forEach { it.cancelAndJoin() }
+                    }
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -116,12 +149,14 @@ class ReplyToMessageUnitTest {
             contact = contact
         )
         val prefsRepo = UserPreferencesRepository(app)
-        val chatVm = ChatViewModel(
-            initialThreadId = 33L,
-            address = "+255712345678",
-            initialDraft = null,
-            smsRepository = fakeRepo,
-            preferencesRepository = prefsRepo
+        val chatVm = track(
+            ChatViewModel(
+                initialThreadId = 33L,
+                address = "+255712345678",
+                initialDraft = null,
+                smsRepository = fakeRepo,
+                preferencesRepository = prefsRepo
+            )
         )
 
         composeTestRule.setContent {
@@ -217,7 +252,6 @@ class ReplyToMessageUnitTest {
             composeTestRule.onAllNodesWithTag("message_bubble_SMS_1").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("message_bubble_SMS_1").assertIsDisplayed()
-        chatVm.viewModelScope.cancel()
     }
 
     @Test
@@ -247,14 +281,16 @@ class ReplyToMessageUnitTest {
             emitAsPendingFirst = true
         )
         val prefs1 = UserPreferencesRepository(app)
-        val vm1 = ChatViewModel(
-            initialThreadId = 71L,
-            address = "+255755222333",
-            initialDraft = null,
-            smsRepository = repo,
-            preferencesRepository = prefs1
+        val vm1 = track(
+            ChatViewModel(
+                initialThreadId = 71L,
+                address = "+255755222333",
+                initialDraft = null,
+                smsRepository = repo,
+                preferencesRepository = prefs1
+            )
         )
-        val job1 = launch(testDispatcher) { vm1.uiState.collect {} }
+        val job1 = track(launch(testDispatcher) { vm1.uiState.collect {} })
 
         withTimeout(5_000L) { vm1.uiState.first { it.messages.size == 1 } }
         vm1.startReplyToMessage(mmsPhoto)
@@ -301,14 +337,16 @@ class ReplyToMessageUnitTest {
 
         // Recreate repository preferences & ViewModel to verify reply persists across restart
         val prefs2 = UserPreferencesRepository(app)
-        val vm2 = ChatViewModel(
-            initialThreadId = 71L,
-            address = "+255755222333",
-            initialDraft = null,
-            smsRepository = repo,
-            preferencesRepository = prefs2
+        val vm2 = track(
+            ChatViewModel(
+                initialThreadId = 71L,
+                address = "+255755222333",
+                initialDraft = null,
+                smsRepository = repo,
+                preferencesRepository = prefs2
+            )
         )
-        val job2 = launch(testDispatcher) { vm2.uiState.collect {} }
+        val job2 = track(launch(testDispatcher) { vm2.uiState.collect {} })
 
         val reopened = withTimeout(5_000L) {
             vm2.uiState.first { it.replyReferencesByMessageKey.containsKey("MMS_80") }
@@ -347,14 +385,16 @@ class ReplyToMessageUnitTest {
             emitAsPendingFirst = false
         )
         val prefs = UserPreferencesRepository(app)
-        val vm = ChatViewModel(
-            initialThreadId = 72L,
-            address = "+255755333444",
-            initialDraft = null,
-            smsRepository = repo,
-            preferencesRepository = prefs
+        val vm = track(
+            ChatViewModel(
+                initialThreadId = 72L,
+                address = "+255755333444",
+                initialDraft = null,
+                smsRepository = repo,
+                preferencesRepository = prefs
+            )
         )
-        val job = launch(testDispatcher) { vm.uiState.collect {} }
+        val job = track(launch(testDispatcher) { vm.uiState.collect {} })
 
         withTimeout(5_000L) { vm.uiState.first { it.messages.size == 1 } }
         vm.startReplyToMessage(pendingTarget)
@@ -436,12 +476,14 @@ class ReplyToMessageUnitTest {
             contact = contact
         )
         val prefsRepo = UserPreferencesRepository(app)
-        val chatVm = ChatViewModel(
-            initialThreadId = 88L,
-            address = "+255712345678",
-            initialDraft = null,
-            smsRepository = fakeRepo,
-            preferencesRepository = prefsRepo
+        val chatVm = track(
+            ChatViewModel(
+                initialThreadId = 88L,
+                address = "+255712345678",
+                initialDraft = null,
+                smsRepository = fakeRepo,
+                preferencesRepository = prefsRepo
+            )
         )
 
         composeTestRule.setContent {
@@ -536,7 +578,6 @@ class ReplyToMessageUnitTest {
         composeTestRule.onNodeWithTag("chat_selection_reply").assertIsDisplayed()
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        chatVm.viewModelScope.cancel()
     }
 
     private class FakeReplySmsRepository(
