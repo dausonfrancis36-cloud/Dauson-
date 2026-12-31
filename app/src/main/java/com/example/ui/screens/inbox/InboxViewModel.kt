@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 import com.example.data.sms.PermissionSnapshot
 import com.example.data.sms.SmsRepository
 import com.example.domain.conversation.ConversationStateManager
@@ -130,7 +131,9 @@ class InboxViewModel(
             if (!matchesFilter) return@filter false
             if (trimmedQuery.isBlank()) return@filter true
 
-            val nameMatch = conv.contactName?.contains(trimmedQuery, ignoreCase = true) == true
+            val nameMatch = conv.contactName?.contains(trimmedQuery, ignoreCase = true) == true ||
+                SenderIdRecognizer.recognize(conv.address)?.displayName
+                    ?.contains(trimmedQuery, ignoreCase = true) == true
             val convCanonical = ContactsDataSource.normalizePhoneKey(conv.address)
             val addressMatch = conv.address.contains(trimmedQuery, ignoreCase = true) ||
                 conv.formattedAddress.contains(trimmedQuery, ignoreCase = true) ||

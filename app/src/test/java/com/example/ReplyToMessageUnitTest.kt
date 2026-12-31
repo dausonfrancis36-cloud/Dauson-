@@ -17,7 +17,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.cancel
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
 import com.example.data.sms.PermissionSnapshot
@@ -213,6 +217,7 @@ class ReplyToMessageUnitTest {
             composeTestRule.onAllNodesWithTag("message_bubble_SMS_1").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("message_bubble_SMS_1").assertIsDisplayed()
+        chatVm.viewModelScope.cancel()
     }
 
     @Test
@@ -394,6 +399,144 @@ class ReplyToMessageUnitTest {
         }
         assertEquals("SMS_100", keptTarget.replyTarget?.selectionKey)
         job.cancel()
+    }
+
+    @Test
+    fun `swipe left to right activates reply for incoming and outgoing messages and respects threshold and selection mode`() {
+        val baseTime = 1_765_850_000_000L
+        val incoming = SmsMessage(
+            id = 10L,
+            threadId = 88L,
+            address = "+255712345678",
+            body = "Can we meet tomorrow?",
+            timestamp = baseTime,
+            type = MessageType.INBOX,
+            protocol = MessageProtocol.SMS
+        )
+        val outgoing = SmsMessage(
+            id = 11L,
+            threadId = 88L,
+            address = "+255712345678",
+            body = "Sure, morning works!",
+            timestamp = baseTime + 60_000L,
+            type = MessageType.SENT,
+            protocol = MessageProtocol.SMS,
+            deliveryStatus = DeliveryStatus.SENT
+        )
+        val contact = ContactInfo(
+            id = 1L,
+            displayName = "Amina Hassan",
+            phoneNumber = "+255712345678",
+            normalizedNumber = "255712345678",
+            phoneTypeLabel = "Mobile",
+            photoUri = null
+        )
+        val fakeRepo = FakeReplySmsRepository(
+            initialMessages = listOf(incoming, outgoing),
+            contact = contact
+        )
+        val prefsRepo = UserPreferencesRepository(app)
+        val chatVm = ChatViewModel(
+            initialThreadId = 88L,
+            address = "+255712345678",
+            initialDraft = null,
+            smsRepository = fakeRepo,
+            preferencesRepository = prefsRepo
+        )
+
+        composeTestRule.setContent {
+            val state by chatVm.uiState.collectAsState()
+            SwiftSmsTheme {
+                ChatScreen(
+                    uiState = state,
+                    events = chatVm.events,
+                    showBackButton = true,
+                    onBackClick = {},
+                    onInputChanged = chatVm::onInputTextChanged,
+                    onSimSelected = chatVm::onSimSelected,
+                    onSendClick = chatVm::sendMessage,
+                    onRetryMessage = {},
+                    onDeleteMessage = chatVm::deleteMessage,
+                    onDeleteConversation = {},
+                    onEnterMessageSelection = chatVm::enterMessageSelection,
+                    onToggleMessageSelection = chatVm::toggleMessageSelection,
+                    onSelectAllMessages = chatVm::selectAllMessages,
+                    onClearMessageSelection = chatVm::clearMessageSelection,
+                    onDeleteSelectedMessages = chatVm::deleteSelectedMessages,
+                    onToggleReaction = chatVm::toggleReaction,
+                    onRemoveReaction = chatVm::removeReaction,
+                    onStartReply = chatVm::startReplyToMessage,
+                    onCancelReply = chatVm::cancelReply
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000L) {
+            composeTestRule.onAllNodesWithTag("message_bubble_SMS_10").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Short swipe below threshold must NOT trigger reply
+        composeTestRule.onNodeWithTag("message_bubble_SMS_10").performTouchInput {
+            swipeRight(startX = left + 20f, endX = left + 45f)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("reply_preview_banner").assertCountEquals(0)
+
+        // 2. Right-to-left swipe must NOT trigger reply
+        composeTestRule.onNodeWithTag("message_bubble_SMS_10").performTouchInput {
+            swipeLeft()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("reply_preview_banner").assertCountEquals(0)
+
+        // 3. Full left-to-right swipe on INCOMING message opens reply preview banner
+        composeTestRule.onNodeWithTag("message_bubble_SMS_10").performTouchInput {
+            swipeRight(startX = left + 10f, endX = left + 240f)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reply_preview_banner").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Replying to Amina Hassan") and hasAnyAncestor(hasTestTag("reply_preview_banner"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Can we meet tomorrow?") and hasAnyAncestor(hasTestTag("reply_preview_banner"))
+        ).assertIsDisplayed()
+
+        // Cancel preview
+        composeTestRule.onNodeWithTag("cancel_reply_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("reply_preview_banner").assertCountEquals(0)
+
+        // 4. Full left-to-right swipe on OUTGOING message opens reply preview banner for "You"
+        composeTestRule.onNodeWithTag("message_bubble_SMS_11").performTouchInput {
+            swipeRight(startX = left + 10f, endX = left + 240f)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reply_preview_banner").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Replying to You") and hasAnyAncestor(hasTestTag("reply_preview_banner"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Sure, morning works!") and hasAnyAncestor(hasTestTag("reply_preview_banner"))
+        ).assertIsDisplayed()
+
+        // Cancel preview, enter selection mode via long-press, confirm swipe is disabled in selection mode
+        composeTestRule.onNodeWithTag("cancel_reply_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("message_bubble_SMS_10").performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reaction_picker_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("message_bubble_SMS_11").performTouchInput {
+            swipeRight(startX = left + 10f, endX = left + 240f)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag("reply_preview_banner").assertCountEquals(0)
+        // Long-press reply action remains available
+        composeTestRule.onNodeWithTag("chat_selection_reply").assertIsDisplayed()
+        composeTestRule.mainClock.advanceTimeBy(1_000L)
+        composeTestRule.waitForIdle()
+        chatVm.viewModelScope.cancel()
     }
 
     private class FakeReplySmsRepository(

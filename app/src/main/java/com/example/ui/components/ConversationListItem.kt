@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 import com.example.domain.model.Conversation
 import com.example.ui.theme.LocalSwiftSmsColors
 import com.example.ui.util.TimestampFormatter
@@ -71,11 +72,12 @@ fun ConversationListItem(
             contactName,
             ContactsDataSource.normalizePhoneKey(conversation.address)
         )
-    val titleText = if (hasSavedContact) {
-        contactName
-    } else {
-        stringResource(R.string.unknown_number)
-    }
+    val resolvedSenderTitle = SenderIdRecognizer.resolveDisplayTitle(
+        address = conversation.address,
+        contactName = contactName
+    )
+    val titleText = resolvedSenderTitle
+        ?: stringResource(R.string.unknown_number)
     val subtitleNumber = conversation.formattedAddress.ifBlank { conversation.address }
 
     val containerColor = when {
@@ -177,7 +179,7 @@ fun ConversationListItem(
                         )
                 ) {
                     AvatarBadge(
-                        displayName = if (hasSavedContact) contactName else "",
+                        displayName = resolvedSenderTitle.orEmpty(),
                         phoneNumber = subtitleNumber,
                         photoUri = if (hasSavedContact) conversation.contactPhotoUri else null,
                         size = 52.dp

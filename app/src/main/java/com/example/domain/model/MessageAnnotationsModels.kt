@@ -1,6 +1,7 @@
 package com.example.domain.model
 
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 
 enum class MessageReactionType(
     val emoji: String,
@@ -44,7 +45,7 @@ object QuotedReplyFormatter {
         return if (message.type.isOutgoing) {
             "You"
         } else {
-            contactName?.takeIf { it.isNotBlank() }
+            SenderIdRecognizer.resolveDisplayTitle(message.address, contactName)
                 ?: formattedAddress.ifBlank { message.address }
         }
     }

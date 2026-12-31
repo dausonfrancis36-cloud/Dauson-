@@ -12,6 +12,7 @@ import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 import com.example.data.sms.SmsSyncBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,11 +81,13 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
                         if (!isMuted) {
                             val formattedAddr = ContactsDataSource.formatDisplayNumber(address)
-                            val title = resolveSenderName(appContext, address) ?: if (formattedAddr.isNotBlank()) {
-                                "${appContext.getString(com.example.R.string.unknown_number)} · $formattedAddr"
-                            } else {
-                                appContext.getString(com.example.R.string.unknown_number)
-                            }
+                            val title = resolveSenderName(appContext, address)
+                                ?: SenderIdRecognizer.recognize(address)?.displayName
+                                ?: if (formattedAddr.isNotBlank()) {
+                                    "${appContext.getString(com.example.R.string.unknown_number)} · $formattedAddr"
+                                } else {
+                                    appContext.getString(com.example.R.string.unknown_number)
+                                }
                             SmsNotificationHelper.showIncomingSmsNotification(
                                 context = appContext,
                                 senderTitle = title,

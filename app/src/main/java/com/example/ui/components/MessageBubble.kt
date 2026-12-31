@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -11,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.ContactPage
 import androidx.compose.material.icons.outlined.Description
@@ -46,20 +52,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -76,7 +91,9 @@ import com.example.ui.theme.LocalChatAppearance
 import com.example.ui.theme.LocalSwiftSmsColors
 import com.example.ui.util.TimestampFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private val RcsReadBlue = Color(0xFF1D88FF)
 
@@ -116,6 +133,7 @@ fun MessageBubble(
     onQuotedReplyClick: () -> Unit = {},
     onEnterSelection: () -> Unit = {},
     onToggleSelect: () -> Unit = {},
+    onSwipeToReply: (() -> Unit)? = null,
     appearance: ChatAppearancePreferences = LocalChatAppearance.current
 ) {
     val context = LocalContext.current
@@ -152,9 +170,171 @@ fun MessageBubble(
         appearance.messageSpacing.siblingTopDp.dp
     }
 
-    Row(
+    val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val swipeScope = rememberCoroutineScope()
+    val swipeOffsetPx = remember(message.selectionKey) { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val maxSwipePx = with(density) { 96.dp.toPx() }
+    val currentSelectionMode by rememberUpdatedState(selectionMode)
+    val currentOnSwipeToReply by rememberUpdatedState(onSwipeToReply)
+    val swipeEnabled = !selectionMode && onSwipeToReply != null
+    val swipeProgress = (swipeOffsetPx.value / swipeThresholdPx).coerceIn(0f, 1f)
+    val thresholdReached = swipeProgress >= 1f
+    val swipePreviewSnippet = remember(message.body, message.attachments, replyReference) {
+        QuotedReplyFormatter.displayBody(message, replyReference)
+            .replace('\n', ' ')
+            .trim()
+            .ifBlank { QuotedReplyFormatter.summarizeAttachments(message.attachments).orEmpty() }
+            .ifBlank { "Message" }
+            .let { if (it.length > 32) it.take(31).trimEnd() + "…" else it }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .pointerInput(message.selectionKey, swipeEnabled, swipeThresholdPx, maxSwipePx) {
+                if (!swipeEnabled) return@pointerInput
+                var crossedThreshold = false
+                var currentDragPx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        currentDragPx = swipeOffsetPx.value
+                        crossedThreshold = currentDragPx >= swipeThresholdPx
+                    },
+                    onDragEnd = {
+                        val shouldReply = !currentSelectionMode && currentDragPx >= swipeThresholdPx
+                        currentDragPx = 0f
+                        swipeScope.launch {
+                            swipeOffsetPx.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+                        if (shouldReply) {
+                            currentOnSwipeToReply?.invoke()
+                        }
+                    },
+                    onDragCancel = {
+                        currentDragPx = 0f
+                        swipeScope.launch {
+                            swipeOffsetPx.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        val rawNext = currentDragPx + dragAmount
+                        if (rawNext <= 0f && currentDragPx <= 0f) {
+                            return@detectHorizontalDragGestures
+                        }
+                        change.consume()
+                        val clamped = when {
+                            rawNext <= 0f -> 0f
+                            rawNext <= swipeThresholdPx -> rawNext
+                            else -> (swipeThresholdPx + (rawNext - swipeThresholdPx) * 0.35f)
+                                .coerceAtMost(maxSwipePx)
+                        }
+                        currentDragPx = clamped
+                        swipeScope.launch { swipeOffsetPx.snapTo(clamped) }
+                        val nowCrossed = clamped >= swipeThresholdPx
+                        if (nowCrossed && !crossedThreshold) {
+                            crossedThreshold = true
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        } else if (!nowCrossed) {
+                            crossedThreshold = false
+                        }
+                    }
+                )
+            }
+    ) {
+        if (swipeOffsetPx.value > 2f) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp, top = topPadding, bottom = if (isLastInGroup) 4.dp else 0.dp)
+                    .alpha((swipeProgress * 1.15f).coerceIn(0f, 1f))
+                    .testTag("swipe_reply_indicator_${message.selectionKey}")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (thresholdReached) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (thresholdReached) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .scale(0.8f + 0.28f * swipeProgress)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Reply,
+                            contentDescription = if (thresholdReached) "Release to reply" else "Swipe to reply",
+                            tint = if (thresholdReached) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (isOutgoing && swipeProgress > 0.25f) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (thresholdReached) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            }
+                        ),
+                        modifier = Modifier.widthIn(max = 180.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text(
+                                text = if (thresholdReached) "Release to reply" else "Reply",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = swipePreviewSnippet,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(swipeOffsetPx.value.roundToInt(), 0) }
             .clip(RoundedCornerShape(16.dp))
             .background(
                 if (isSelected) {
@@ -478,6 +658,7 @@ fun MessageBubble(
                 }
             }
         }
+    }
     }
 }
 

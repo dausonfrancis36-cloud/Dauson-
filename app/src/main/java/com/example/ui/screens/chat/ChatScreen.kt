@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.sms.AttachmentResolver
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.CellularReadiness
 import com.example.domain.model.MessageAttachment
@@ -618,15 +619,16 @@ fun ChatScreen(
                                 headerContactName,
                                 ContactsDataSource.normalizePhoneKey(uiState.address)
                             )
-                        val headerTitle = if (hasSavedContact) {
-                            headerContactName
-                        } else {
-                            stringResource(R.string.unknown_number)
-                        }
+                        val resolvedHeaderSender = SenderIdRecognizer.resolveDisplayTitle(
+                            address = uiState.address,
+                            contactName = headerContactName
+                        )
+                        val headerTitle = resolvedHeaderSender
+                            ?: stringResource(R.string.unknown_number)
                         val numberSubtitle = uiState.formattedAddress.ifBlank { uiState.address }
 
                         AvatarBadge(
-                            displayName = if (hasSavedContact) headerContactName else "",
+                            displayName = resolvedHeaderSender.orEmpty(),
                             phoneNumber = numberSubtitle,
                             photoUri = if (hasSavedContact) uiState.contactPhotoUri else null,
                             size = 42.dp
@@ -902,11 +904,12 @@ fun ChatScreen(
                         emptyContactName,
                         ContactsDataSource.normalizePhoneKey(uiState.address)
                     )
-                val emptyTitle = if (hasSavedContact) {
-                    emptyContactName
-                } else {
-                    stringResource(R.string.unknown_number)
-                }
+                val resolvedEmptySender = SenderIdRecognizer.resolveDisplayTitle(
+                    address = uiState.address,
+                    contactName = emptyContactName
+                )
+                val emptyTitle = resolvedEmptySender
+                    ?: stringResource(R.string.unknown_number)
                 val numberSubtitle = uiState.formattedAddress.ifBlank { uiState.address }
                 Column(
                     modifier = Modifier
@@ -916,7 +919,7 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     AvatarBadge(
-                        displayName = if (hasSavedContact) emptyContactName else "",
+                        displayName = resolvedEmptySender.orEmpty(),
                         phoneNumber = numberSubtitle,
                         photoUri = if (hasSavedContact) uiState.contactPhotoUri else null,
                         size = 72.dp
@@ -1030,6 +1033,11 @@ fun ChatScreen(
                             },
                             onEnterSelection = { onEnterMessageSelection(message) },
                             onToggleSelect = { onToggleMessageSelection(message) },
+                            onSwipeToReply = if (!inMessageSelectionMode) {
+                                { onStartReply(message) }
+                            } else {
+                                null
+                            },
                             onCopy = {
                                 ClipboardHelper.copyText(
                                     context = context,

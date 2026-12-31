@@ -85,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.sms.ContactsDataSource
+import com.example.data.sms.SenderIdRecognizer
 import com.example.domain.model.AttachmentKind
 import com.example.domain.model.ContactInfo
 import com.example.domain.model.MessageProtocol
@@ -808,11 +809,12 @@ private fun SmartSearchResultCard(
             contactName,
             ContactsDataSource.normalizePhoneKey(result.address)
         )
-    val titleText = if (hasSavedContact) {
-        contactName
-    } else {
-        stringResource(R.string.unknown_number)
-    }
+    val resolvedSenderTitle = SenderIdRecognizer.resolveDisplayTitle(
+        address = result.address,
+        contactName = contactName
+    )
+    val titleText = resolvedSenderTitle
+        ?: stringResource(R.string.unknown_number)
     val numberSubtitle = result.formattedAddress.ifBlank { result.address }
 
     Surface(
@@ -832,7 +834,7 @@ private fun SmartSearchResultCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AvatarBadge(
-                displayName = if (hasSavedContact) contactName else "",
+                displayName = resolvedSenderTitle.orEmpty(),
                 phoneNumber = numberSubtitle,
                 photoUri = if (hasSavedContact) result.contactPhotoUri else null,
                 size = 46.dp
